@@ -67,10 +67,12 @@ def slice_speech(audio: np.ndarray, t0: float, t1: float, target_db: float = -11
         seg = seg.mean(axis=1)
     bp = butter(2, [300.0, 4400.0], btype="bandpass", fs=SR, output="sos")
     seg = sosfiltfilt(bp, seg).astype(np.float32)
-    f = min(len(seg) // 5, int(0.012 * SR))
-    if f > 0:
-        seg[:f] *= np.linspace(0.0, 1.0, f, dtype=np.float32)
-        seg[-f:] *= np.linspace(1.0, 0.0, f, dtype=np.float32)
+    f_in = min(len(seg) // 5, int(0.015 * SR))
+    f_out = min(len(seg) // 4, int(0.045 * SR))
+    if f_in > 0:
+        seg[:f_in] *= np.linspace(0.0, 1.0, f_in, dtype=np.float32)
+    if f_out > 0:
+        seg[-f_out:] *= np.linspace(1.0, 0.0, f_out, dtype=np.float32) ** 1.4
     return mb.norm_rms(seg, target_db)
 
 
@@ -161,9 +163,9 @@ def main():
     print("1. Slicing Apollo 11 countdown, comms & rendering WORLD Speech-to-Melody hooks...")
     apollo, _ = sf.read(os.path.join(SAMP_DIR, "apollo11_95s.wav"), dtype="float32")
 
-    # Verified faster-whisper word timestamps:
-    sp_go_start   = slice_speech(apollo, 1.50, 7.65, target_db=-11.5)   # "We have a go for main engine start"
-    sp_main_eng   = slice_speech(apollo, 7.95, 9.42, target_db=-11.0)   # "We have main engine start"
+    # Verified envelope silence valleys (7.48s before "seven", 9.14s before next countdown digit!):
+    sp_go_start   = slice_speech(apollo, 1.50, 7.48, target_db=-11.5)   # "We have a go for main engine start"
+    sp_main_eng   = slice_speech(apollo, 7.92, 9.14, target_db=-11.0)   # "We have main engine start"
     sp_4          = slice_speech(apollo, 9.45, 10.15, target_db=-10.5)  # "Four"
     sp_3          = slice_speech(apollo, 10.35, 10.88, target_db=-10.5) # "Three"
     sp_2          = slice_speech(apollo, 11.48, 11.92, target_db=-10.5) # "Two"
