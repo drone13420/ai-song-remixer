@@ -32,9 +32,11 @@ REPO_SRC = os.path.join(REPO, "src")
 if REPO_SRC not in sys.path:
     sys.path.insert(0, REPO_SRC)
 
+from ai_song_remixer.external_synths import render_fluidsynth_events
 from ai_song_remixer.mastering import (
     _run_vst3,
     master_track_vst3,
+    process_hall_fx_vst3,
     process_vocal_fx_vst3,
 )
 from ai_song_remixer.synth import midi_hz, patch_metallic_909_hat
@@ -63,8 +65,7 @@ def slice_speech(audio: np.ndarray, t0: float, t1: float, target_db: float = -11
     seg = audio[int(round(t0 * SR)) : int(round(t1 * SR))].copy()
     if seg.ndim == 2:
         seg = seg.mean(axis=1)
-    # Clean vintage NASA comms bandpass (300 Hz - 4.2 kHz)
-    bp = butter(2, [300.0, 4200.0], btype="bandpass", fs=SR, output="sos")
+    bp = butter(2, [300.0, 4400.0], btype="bandpass", fs=SR, output="sos")
     seg = sosfiltfilt(bp, seg).astype(np.float32)
     f = min(len(seg) // 5, int(0.012 * SR))
     if f > 0:
@@ -73,10 +74,12 @@ def slice_speech(audio: np.ndarray, t0: float, t1: float, target_db: float = -11
     return mb.norm_rms(seg, target_db)
 
 
-def speech_to_melody_world(mono: np.ndarray, melody_midis: list[float], formant_ratio: float = 1.08) -> np.ndarray:
+def speech_to_melody_world(mono: np.ndarray, melody_midis: list[float], formant_ratio: float = 1.10) -> np.ndarray:
     """
-    Turn non-musical speech into a singing melodic hook using WORLD vocoder pitch-mapping!
-    Maps voiced speech frames sequentially across `melody_midis` so the speaker literally sings in key.
+    Polished WORLD speech-to-melody vocoder:
+    - Preserves unvoiced consonants (s/t/sh) cleanly so words stay super intelligible
+    - Smooths note transitions with a 25ms glide (5 frames @ 5ms) for silky Daft Punk / Porter vibe
+    - Adds subtle stereo chorus width
     """
     x = mono.astype(np.float64)
     f0, t = pyworld.dio(x, SR, frame_period=5.0)
@@ -85,11 +88,16 @@ def speech_to_melody_world(mono: np.ndarray, melody_midis: list[float], formant_
     ap = pyworld.d4c(x, f0, t, SR)
 
     n_f = len(f0)
-    f0_mel = np.zeros_like(f0)
+    target_f0 = np.zeros(n_f, dtype=np.float64)
     for i in range(n_f):
-        if f0[i] > 55.0 or np.mean(sp[i]) > 1e-6:
-            idx = min(len(melody_midis) - 1, int((i / max(1, n_f)) * len(melody_midis)))
-            f0_mel[i] = midi_hz(melody_midis[idx])
+        idx = min(len(melody_midis) - 1, int((i / max(1, n_f)) * len(melody_midis)))
+        target_f0[i] = midi_hz(melody_midis[idx])
+
+    # Smooth 25ms glide across target melody notes
+    win = 5
+    smooth_target = np.convolve(np.pad(target_f0, (win // 2, win // 2), mode="edge"), np.ones(win) / win, mode="valid")[:n_f]
+    # Only pitch-map genuinely voiced vowel frames so consonants stay crisp!
+    f0_mel = np.where(f0 > 55.0, smooth_target, 0.0)
 
     n_bins = sp.shape[1]
     old_idx = np.arange(n_bins, dtype=np.float64)
@@ -98,14 +106,40 @@ def speech_to_melody_world(mono: np.ndarray, melody_midis: list[float], formant_
     for i in range(n_f):
         sp_new[i] = np.interp(src_idx, old_idx, sp[i])
 
-    # Reduce aperiodicity slightly for glossy synth-choir clarity
-    y = pyworld.synthesize(f0_mel, sp_new, ap * 0.55, SR, frame_period=5.0).astype(np.float32)
+    y = pyworld.synthesize(f0_mel, sp_new, ap * 0.65, SR, frame_period=5.0).astype(np.float32)
     y = np.nan_to_num(y, nan=0.0, posinf=0.0, neginf=0.0)
     f = min(len(y) // 6, int(0.015 * SR))
     if f > 0:
         y[:f] *= np.linspace(0.0, 1.0, f, dtype=np.float32)
         y[-f:] *= np.linspace(1.0, 0.0, f, dtype=np.float32)
-    return mb.norm_rms(y, -11.0)
+    stereo = np.stack([y, y], axis=1)
+    chor = pb.Pedalboard([pb.Chorus(rate_hz=0.8, depth=0.30, mix=0.35)])
+    stereo = chor(stereo.T, SR).T.astype(np.float32)
+    return mb.norm_rms(stereo, -11.0)
+
+
+def synth_sub_impact(dur: float = 1.15) -> np.ndarray:
+    """Cinematic 90 Hz -> 36 Hz sub-drop impact boom for 'ZERO!' drop downbeats."""
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float64) / SR
+    f = 36.0 + 56.0 * np.exp(-t / 0.14)
+    sig = np.sin(2.0 * np.pi * np.cumsum(f) / SR) * np.exp(-t / 0.42)
+    sig[: int(0.004 * SR)] *= np.linspace(0, 1, int(0.004 * SR))
+    return (np.tanh(sig * 1.4) * 0.90).astype(np.float32)
+
+
+def synth_crash_cymbal(dur: float = 1.8) -> np.ndarray:
+    """Bright shimmering stereo EDM crash cymbal for drop downbeats."""
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float64) / SR
+    hp = butter(3, 5200.0, btype="highpass", fs=SR, output="sos")
+    nl = sosfiltfilt(hp, rng.standard_normal(n)) * np.exp(-t / 0.55)
+    nr = sosfiltfilt(hp, rng.standard_normal(n)) * np.exp(-t / 0.58)
+    env_in = np.linspace(0.0, 1.0, int(0.006 * SR))
+    nl[: len(env_in)] *= env_in
+    nr[: len(env_in)] *= env_in
+    out = np.stack([nl, nr], axis=1)
+    return (out / (np.max(np.abs(out)) + 1e-9) * 0.65).astype(np.float32)
 
 
 def synth_quindar_beep(freq_hz: float = 2525.0, dur: float = 0.22) -> np.ndarray:
@@ -363,23 +397,48 @@ def main():
             pkt = sosfiltfilt(bp_pkt, bus[:, ch]).astype(np.float32)
             bus[:, ch] -= (depth * vox_env) * pkt
 
+    # Place sub-impact booms + crash cymbals right on "ZERO!" (Bars 16 & 48) + crisp 40ms pre-drop roar cut!
+    sub_boom = synth_sub_impact(1.15)
+    crash = synth_crash_cymbal(1.85)
+    for drop_b in (16, 48):
+        dp = int(round(drop_b * BAR * SR))
+        fx_bus[max(0, dp - int(0.045 * SR)) : dp] = 0.0  # Crisp 45ms breath before impact!
+        mb.add_stereo(fx_bus, sub_boom, dp, gain=0.95)
+        mb.add_stereo(fx_bus, crash, dp, gain=0.72)
+
+    # Render lush FluidSynth String Ensemble swells for Orbital Breakdown (32-40) & Final Drop (48-60)!
+    fs_events = []
+    for bar in list(range(32, 40)) + list(range(48, 60)):
+        c_idx = bar % 4
+        t_b = bar * BAR
+        vel_s = 76 if bar < 40 else 86
+        for m in saw_chords[c_idx][:4]:
+            fs_events.append((0, 48, t_b, BAR * 0.96, m, vel_s))
+    strings_bus = render_fluidsynth_events(fs_events, total_dur=TOTAL_DUR, bpm=BPM, sr=SR)
+    hp_str = butter(2, 240.0, btype="highpass", fs=SR, output="sos")
+    strings_bus[:, 0] = sosfiltfilt(hp_str, strings_bus[:, 0])
+    strings_bus[:, 1] = sosfiltfilt(hp_str, strings_bus[:, 1])
+    strings_bus = process_hall_fx_vst3(strings_bus, sr=SR, wet_pct=28.0)
+    strings_bus *= (0.35 + 0.65 * sc_env)[:, None]
+
     # 4. Real VST3 Vocal FX + Shared Bus Glue + 6-Stage VST3 Mastering!
-    print("4. Applying VST3 Radio/Plate FX, Vocal-Pocket Ducking & 6-Stage VST3 Master...")
+    print("4. Applying VST3 Radio/Plate FX, Orbital Strings, Vocal-Pocket Ducking & 6-Stage Master...")
     vox_phono = _run_vst3("ZamPhono.vst3", vox_bus, SR, params={"reproduction_production": 0.0, "phono_filter_type": 2.0})
     spoken_fx = process_vocal_fx_vst3(0.65 * vox_bus + 0.35 * vox_phono, sr=SR, bpm=BPM)
     sung_fx   = process_vocal_fx_vst3(mel_vox_bus, sr=SR, bpm=BPM)
 
     vox_polish = pb.Pedalboard([
-        pb.PeakFilter(cutoff_frequency_hz=2800.0, gain_db=2.8, q=1.1),
-        pb.HighShelfFilter(cutoff_frequency_hz=8000.0, gain_db=1.8),
+        pb.PeakFilter(cutoff_frequency_hz=2800.0, gain_db=2.6, q=1.1),
+        pb.HighShelfFilter(cutoff_frequency_hz=8200.0, gain_db=2.0),
     ])
     combined_vox = vox_polish((spoken_fx + sung_fx * 1.05).T.astype(np.float32), SR).T.astype(np.float32)
 
     music_vox_bus = (
-        mb.norm_rms(v_saw, -17.6)
-        + mb.norm_rms(combined_vox, -10.5)  # Upfront crystal-clear NASA vocals!
-        + mb.norm_rms(v_lead, -18.2)
-        + mb.norm_rms(v_bells, -18.6)
+        mb.norm_rms(v_saw, -17.8)
+        + mb.norm_rms(combined_vox, -10.8)
+        + mb.norm_rms(v_lead, -18.4)
+        + mb.norm_rms(v_bells, -18.8)
+        + mb.norm_rms(strings_bus, -18.5)
     )
     glue = pb.Pedalboard([pb.Compressor(threshold_db=-14.0, ratio=2.0, attack_ms=18.0, release_ms=85.0)])
     music_vox_bus = glue(music_vox_bus.T.astype(np.float32), SR).T.astype(np.float32)
@@ -388,16 +447,16 @@ def main():
         mb.norm_rms(drums_bus, -14.8)
         + mb.norm_rms(v_bass, -15.0)
         + music_vox_bus
-        + mb.norm_rms(fx_bus, -19.5)
+        + mb.norm_rms(fx_bus, -18.2)
     )
 
     fade_start = int(round(61.5 * BAR * SR))
     mix_sum[fade_start:] *= np.linspace(1.0, 0.0, TOTAL_LEN - fade_start, dtype=np.float32)[:, None]
 
-    mastered, report = master_track_vst3(mix_sum, sr=SR, target_lufs=-8.0, ceiling_db=-1.0)
-    out_mp3 = os.path.join(ART_DIR, "main_engine_start_apollo11_136bpm.mp3")
+    mastered, report = master_track_vst3(mix_sum, sr=SR, target_lufs=-8.2, ceiling_db=-1.0)
+    out_mp3 = os.path.join(ART_DIR, "main_engine_start_v2_polished.mp3")
     sf.write(out_mp3, mastered, SR, format="MP3", compression_level=0.8)
-    print(f'\nSaved "MAIN ENGINE START" (Apollo 11 Found-Speech): {out_mp3} ({TOTAL_DUR:.1f}s, {os.path.getsize(out_mp3)/1e6:.2f} MB) in {time.time() - t0:.1f}s')
+    print(f'\nSaved "MAIN ENGINE START v2 (Polished)": {out_mp3} ({TOTAL_DUR:.1f}s, {os.path.getsize(out_mp3)/1e6:.2f} MB) in {time.time() - t0:.1f}s')
     print("Master metrics:", report["after"])
 
 
