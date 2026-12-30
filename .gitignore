@@ -1,0 +1,39 @@
+# Python & environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+
+# Large audio, stems, and rendered outputs
+*.wav
+*.flac
+*.mp3
+*.ogg
+*.m4a
+*.aiff
+*.zip
+*.tar.gz
+stems/
+outputs/
+renders/
+
+# Model weights & caches (download via HuggingFace / setup scripts)
+*.onnx
+*.pth
+*.pt
+*.ckpt
+*.safetensors
+*.bin
+models/
+.cache/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
