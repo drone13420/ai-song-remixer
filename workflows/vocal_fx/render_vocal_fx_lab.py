@@ -167,10 +167,11 @@ def fx_analog_tube_rock(dry: np.ndarray) -> np.ndarray:
         pb.LowpassFilter(cutoff_frequency_hz=6800.0),
     ])
     x = 0.42 * x + 0.58 * board(x.T, SR).T.astype(np.float32)
-    x = _run_vst3(
-        "ZamEQ2.vst3", x, SR,
-        params={"frequency_2_hz": 1800.0, "boost_cut_2_db": 3.5, "bandwidth_2": 1.3, "frequency_h_hz": 6500.0, "boost_cut_h_db": -1.5},
-    )
+    eq_board = pb.Pedalboard([
+        pb.PeakFilter(cutoff_frequency_hz=1800.0, gain_db=3.5, q=1.3),
+        pb.HighShelfFilter(cutoff_frequency_hz=6500.0, gain_db=-1.5),
+    ])
+    x = eq_board(x.T, SR).T.astype(np.float32)
     x = _run_vst3(
         "DragonflyPlateReverb.vst3", x, SR,
         params={"dry_level": 84.0, "wet_level": 24.0, "predelay_ms": 8.0, "decay_s": 0.65, "width": 115.0, "low_cut_hz": 200.0},
