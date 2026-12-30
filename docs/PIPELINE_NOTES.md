@@ -39,13 +39,17 @@ Hard-won, verified fixes from building and debugging CPU-only AI vocal covers, h
   - `DragonflyPlateReverb.vst3` & `DragonflyHallReverb.vst3`: `low_cut_hz` max is `200.0 Hz`.
   - `ZaMultiCompX2.vst3`: All 3 compressor bands default to **OFF** (`zamcomp_1_on..3_on = 0.0`) — you must explicitly set them to `1.0` to engage multiband compression!
   - **NaN / LAME Crash Guard**: Partial band configs on `ZamEQ2.vst3` (e.g., setting `frequency_1_hz > 1400 Hz` without initializing all bands) or `ZamTube.vst3`'s WDF solver can output `NaN`, which crashes `libmp3lame` (`psymodel.c: calc_energy: Assertion 'el >= 0' failed`). Always sanitize with `np.nan_to_num()` + `np.clip()` before LUFS metering / MP3 export, verify non-silent RMS on every rendered file, and prefer `Pedalboard` `PeakFilter`/`HighShelfFilter` when you only need 1–2 EQ bands.
+  - **Harmless DPF Stderr Noise**: `DPF warning: asked to delete component while audio processor still active` (GC teardown order between JUCE and DPF) and `assertion failure: "read > 0" in DistrhoPluginVST3.cpp` (empty state stream on `ZamAutoSat.vst3`) are cosmetic console warnings with zero impact on audio.
 
 ## 5. External Synth & Pattern Engines (`Csound`, `FluidSynth`, `TidalCycles / Strudel`)
 - **Csound 6.18**: Headless `.csd` rendering with `moogladder` (24 dB/oct Huovilainen Moog ladder), `zdf_ladder`, `wgpluck2`, `vco2`, and `reverbsc` renders 72 bars in ~13s with zero errors.
 - **FluidSynth (`FluidR3_GM.sf2`)**: Renders multi-channel MIDI (`Grand Piano`, `String Ensemble`, `Brass Section`) in <2s.
 - **TidalCycles / Strudel (`@strudel/core` + `@strudel/mini`)**: Evaluate real Tidal mini-notation (`bd(5,16)`, `jux(rev)`, `every(4, ply(2))`, `off(1/8, ...)`) via Node.js `queryArc(0, N)` into JSON haps. Always filter `whole.begin == part.begin` so split/continuous haps never double-trigger.
 
-## 6. Sampling, Mixing & Mastering Hygiene
+## 6. Sampling, Vocal Integration & Mastering Hygiene
+- **Slice acapella phrases on exact integer source-BPM bars — NOT Whisper timestamps**: `faster-whisper` timestamps start on breaths/pickups and easily land 0.5–1.5 beats off the bar grid, making some sections groove and others clash. Always check `t % src_bar_sec`, slice exact integer bar windows (`src_bar * bar_sec`, duration `8 * bar_sec`), and place them on exact integer destination bars.
+- **Dynamic Vocal-Pocket Ducking (`900 Hz – 3.5 kHz`)**: Compute a smooth 6 Hz low-pass envelope of the vocal bus and dynamically duck `900 Hz – 3.5 kHz` (`50–65%`) in wide supersaws and drop leads whenever the vocal is active so synths wrap cleanly around the vocal instead of masking it.
+- **Shared Groove & Bus Glue**: Apply a subtle `20–25%` kick sidechain on the processed vocal bus during drops and run `synths + vocals` together through a gentle `2.2:1` bus glue compressor (`15 ms` attack / `85 ms` release) before summing with kick/bass and mastering.
 - **Don't loop mismatched meters behind a `4/4` beat**: Never leave a `3/4` rubato classical sample (like a waltz) looping behind a `4/4` 128 BPM track; use it as a brief interrupted intro gag or drop it completely once the electronic groove enters.
 - **Dedicated upfront stem bus**: Give original remix stems their own bus (`-12.5` to `-13.5 dBFS`) and carve a `700 Hz – 2.8 kHz` pocket in competing supersaws.
 - **Fair A/B comparison**: Always normalize A/B vocal FX or mastering chains to exact ITU-R BS.1770-4 Integrated LUFS (`pyloudnorm`, e.g., `-14.0 LUFS` for FX labs, or provide a level-match toggle for `-9.0 LUFS` club masters) and check rendered RMS levels before shipping.
