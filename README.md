@@ -18,7 +18,7 @@ Built for programmatic / agent-driven music production using Python, Spotify `Pe
   - `vocal_fx/`: 7-chain loudness-matched (`-14.0 LUFS`) VST3 & DSP vocal effects lab (`render_vocal_fx_lab.py`).
   - `diffsinger/`: OpenVPI DiffSinger ONNX voicebank comparison & showcase scripts.
   - `remixes/`: Nightcore (varispeed `+3 st`), Melbourne Bounce (128 BPM), Custom Synth Bounce, Csound+FluidSynth, VST3 Mastering A/B, TidalCycles/Strudel (140 BPM), and Real Vital VST3 remixes.
-  - `originals/`: Original tracks built from free sample archives (e.g., `render_wrong_number_original.py` using Internet Archive Prank Call Archive + Musopen + 4× Vital VST3).
+  - `originals/`: Original tracks built from free sample archives & Vital VST3 — including *Wrong Number (Op. 69)*, *Plastic Candy* (158 BPM PC Music), *Better Days* (bar-locked acapella PC Music), *Main Engine Start* (Apollo 11 found-speech), *Executive Drift* & *Overdrive* (148 BPM Drift Phonk), *X Minus Rave* (185 BPM LapFox/Renard Breakcore-Hardcore), and *Wicked Skies* (150 BPM John Kenza Future Bass with Rubberband R3 vocal chops).
 - **`docs/PIPELINE_NOTES.md`** — Hard-won DSP, VST3 parameter, ONNX model, and stem-sync lessons.
 
 ## Quick Start
