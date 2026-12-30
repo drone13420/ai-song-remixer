@@ -130,21 +130,18 @@ def main():
     t0 = time.time()
     print(f'Building "BETTER DAYS (PC Music Edit)" ({BPM:.2f} BPM, Eb Major, {N_BARS} bars)...')
 
-    # 1. Process real sung vocal phrases from `Better Days 140bpm.wav` via Varispeed + WORLD 100% Eb Major Auto-Tune!
-    print("1. Processing real Better Days vocal samples (Varispeed +2st + WORLD 100% Eb Major Auto-Tune + Formant Shift)...")
+    # 1. Slice ALL vocal phrases on exact integer 140 BPM bar boundaries (1 bar = 1.7142857s)
+    # so 100% of sections lock strictly to the 157.14 BPM grid!
+    print("1. Processing real Better Days vocal samples on exact 140 BPM bar boundaries...")
     bd_wav = os.path.join(SAMP_DIR, "better_days.wav")
+    src_bar = (60.0 / SRC_BPM) * 4.0  # 1.7142857 s
 
-    # Verified faster-whisper phrases:
-    # A: "Oh baby, I think it's sad, you couldn't wait for it to get better / Maybe I'm mad..." (2.98s -> 16.50s = 13.52s -> ~8 bars!)
-    # B: "Oh, better days come and go, oh, oh" (38.52s -> 51.80s = 13.28s -> ~8 bars!)
-    # C: "Better days, better days / thinking I could ever be better days" (79.00s -> 92.20s = 13.20s -> ~8 bars!)
-    # D: "Baby, it's sad, you couldn't wait for things to get better / I saw it, it was coming..." (106.20s -> 119.40s -> ~8 bars!)
-    vox_verse1 = pc_music_autotune_formant(varispeed_clip(bd_wav, 2.95, 13.60), formant_ratio=1.24)
-    vox_chorus = pc_music_autotune_formant(varispeed_clip(bd_wav, 38.50, 13.60), formant_ratio=1.26)
-    vox_hook2  = pc_music_autotune_formant(varispeed_clip(bd_wav, 79.00, 13.60), formant_ratio=1.28)
-    vox_break  = pc_music_autotune_formant(varispeed_clip(bd_wav, 106.20, 13.60), formant_ratio=1.24)
+    vox_verse1 = pc_music_autotune_formant(varispeed_clip(bd_wav, 1 * src_bar,  8 * src_bar), formant_ratio=1.24)
+    vox_chorus = pc_music_autotune_formant(varispeed_clip(bd_wav, 22 * src_bar, 8 * src_bar), formant_ratio=1.26)
+    vox_hook2  = pc_music_autotune_formant(varispeed_clip(bd_wav, 46 * src_bar, 8 * src_bar), formant_ratio=1.28)
+    vox_break  = pc_music_autotune_formant(varispeed_clip(bd_wav, 62 * src_bar, 8 * src_bar), formant_ratio=1.24)
 
-    # Slice 4 crisp staccato vocal stutter hits from "Better days!" (79.0 -> 82.0) for hyperpop glitch chops!
+    # Slice 4 crisp staccato vocal stutter hits from "Better days!" for hyperpop glitch chops!
     chop_src = vox_hook2
     chop_len = int(0.14 * SR)
     stutter_chops = []
@@ -162,7 +159,7 @@ def main():
     chime_fx = mb.norm_rms(chime_raw[chime_pk : chime_pk + int(1.3 * SR)].copy(), -14.0)
     chime_fx[-int(0.15 * SR):] *= np.linspace(1.0, 0.0, int(0.15 * SR), dtype=np.float32)[:, None]
 
-    print(f"   Vocal samples tuned & formant-shifted in {time.time() - t0:.1f}s")
+    print(f"   Vocal samples bar-locked, tuned & formant-shifted in {time.time() - t0:.1f}s")
 
     drums_bus = np.zeros((TOTAL_LEN, 2), dtype=np.float32)
     vox_bus = np.zeros((TOTAL_LEN, 2), dtype=np.float32)
@@ -199,13 +196,13 @@ def main():
         [(0, 82, 1.5), (3, 84, 1.5), (6, 87, 1.6), (10, 84, 1.5), (13, 82, 1.2), (15, 79, 1.0)],
     ]
 
-    # Place real auto-tuned & formant-shifted vocal hooks cleanly on 8-bar section boundaries!
-    mb.add_stereo(vox_bus, vox_verse1, int(round(0.5 * BAR * SR)), gain=0.95)   # Intro + Build 1 lead-in
-    mb.add_stereo(vox_bus, vox_chorus, int(round(16.0 * BAR * SR)), gain=1.05)  # Drop 1 first 8 bars
-    mb.add_stereo(vox_bus, vox_hook2,  int(round(24.0 * BAR * SR)), gain=1.05)  # Drop 1 second 8 bars ("Better days!")
-    mb.add_stereo(vox_bus, vox_break,  int(round(32.0 * BAR * SR)), gain=0.95)  # Glossy Break
-    mb.add_stereo(vox_bus, vox_chorus, int(round(48.0 * BAR * SR)), gain=1.10)  # Final Drop first 8 bars
-    mb.add_stereo(vox_bus, vox_hook2,  int(round(56.0 * BAR * SR)), gain=1.12)  # Final Drop peak climax!
+    # Place EVERY vocal phrase on exact integer 8-bar boundaries!
+    mb.add_stereo(vox_bus, vox_verse1, int(round(0.0 * BAR * SR)),  gain=0.95)  # Bars 0-8 (exact bar-locked!)
+    mb.add_stereo(vox_bus, vox_chorus, int(round(16.0 * BAR * SR)), gain=1.05)  # Bars 16-24 (Drop 1a)
+    mb.add_stereo(vox_bus, vox_hook2,  int(round(24.0 * BAR * SR)), gain=1.05)  # Bars 24-32 (Drop 1b)
+    mb.add_stereo(vox_bus, vox_break,  int(round(32.0 * BAR * SR)), gain=0.95)  # Bars 32-40 (Glossy Break)
+    mb.add_stereo(vox_bus, vox_chorus, int(round(48.0 * BAR * SR)), gain=1.08)  # Bars 48-56 (Final Drop a)
+    mb.add_stereo(vox_bus, vox_hook2,  int(round(56.0 * BAR * SR)), gain=1.10)  # Bars 56-64 (Final Drop b)
 
     mb.add_stereo(fx_bus, chime_fx, int(0.05 * SR), gain=0.80)
     mb.add_stereo(fx_bus, chime_fx, int(round(32.0 * BAR * SR)), gain=0.75)
@@ -389,7 +386,7 @@ def main():
         bus[o0:o_cut] = tiled
         bus[o_cut:] = 0.0
 
-    # Sidechain pumping on supersaws & screech during drops (vocals stay upfront!)
+    # Sidechain pumping on supersaws, screech & gentle 24% pump on vocals so everything breathes together!
     sc_env = np.ones(TOTAL_LEN, dtype=np.float32)
     for bar in list(range(16, 32)) + list(range(48, 64)):
         for beat in range(4):
@@ -400,29 +397,49 @@ def main():
     v_saw *= (0.18 + 0.82 * sc_env)[:, None]
     v_screech *= (0.26 + 0.74 * sc_env)[:, None]
 
-    # 4. Real VST3 Vocal FX + 6-Stage VST3 Studio Mastering!
-    print("4. Applying VST3 Vocal FX (ZamDelay + DragonflyPlate) & 6-Stage VST3 Club Mastering...")
+    # Dynamic vocal-pocket ducking: smoothly carve 900 Hz - 3.5 kHz in v_saw & v_screech whenever vocal is active!
+    vox_abs = np.abs(vox_bus.mean(axis=1))
+    lp_env = butter(2, 6.0, btype="lowpass", fs=SR, output="sos")
+    vox_env = np.clip(sosfiltfilt(lp_env, vox_abs) * 4.5, 0.0, 1.0).astype(np.float32)
+    bp_pkt = butter(2, [900.0, 3500.0], btype="bandpass", fs=SR, output="sos")
+    for bus, depth in [(v_saw, 0.55), (v_screech, 0.65)]:
+        for ch in (0, 1):
+            pkt = sosfiltfilt(bp_pkt, bus[:, ch]).astype(np.float32)
+            bus[:, ch] -= (depth * vox_env) * pkt
+
+    # 4. Real VST3 Vocal FX + Shared Music+Vocal Glue + 6-Stage VST3 Studio Mastering!
+    print("4. Applying VST3 Vocal FX (ZamDelay + DragonflyPlate), Vocal-Pocket Ducking & 6-Stage VST3 Master...")
     vox_fx = process_vocal_fx_vst3(vox_bus, sr=SR, bpm=BPM)
+    # Gentle 24% kick sidechain on vox_fx during drops so the vocal sits INSIDE the groove!
+    vox_fx *= (0.76 + 0.24 * sc_env)[:, None]
     for pb_bar in (15, 47):
         vox_fx[int(round((pb_bar + 0.78) * BAR * SR)) : int(round((pb_bar + 1.0) * BAR * SR))] = 0.0
     vox_fx[o_cut:] = 0.0
 
+    # Glue synths + vocals together through a gentle bus compressor before summing with kick/bass
+    import pedalboard as pb
+    music_vox_bus = (
+        mb.norm_rms(v_saw, -15.8)
+        + mb.norm_rms(vox_fx, -14.2)
+        + mb.norm_rms(v_screech, -17.0)
+        + mb.norm_rms(v_bells, -17.6)
+    )
+    glue = pb.Pedalboard([pb.Compressor(threshold_db=-16.0, ratio=2.2, attack_ms=15.0, release_ms=85.0)])
+    music_vox_bus = glue(music_vox_bus.T.astype(np.float32), SR).T.astype(np.float32)
+
     mix_sum = (
         mb.norm_rms(drums_bus, -14.6)
         + mb.norm_rms(v_donk, -14.8)
-        + mb.norm_rms(v_saw, -16.0)
-        + mb.norm_rms(vox_fx, -13.6)   # Sung vocal hooks right up front!
-        + mb.norm_rms(v_screech, -16.6)
-        + mb.norm_rms(v_bells, -17.6)
+        + music_vox_bus
         + mb.norm_rms(fx_bus, -20.8)
     )
 
     mastered, report = master_track_vst3(mix_sum, sr=SR, target_lufs=-7.5, ceiling_db=-1.0)
     mastered[-int(0.15 * SR):] *= np.linspace(1.0, 0.0, int(0.15 * SR), dtype=np.float32)[:, None]
 
-    out_mp3 = os.path.join(ART_DIR, "better_days_pc_music_157bpm.mp3")
+    out_mp3 = os.path.join(ART_DIR, "better_days_pc_music_v2.mp3")
     sf.write(out_mp3, mastered, SR, format="MP3", compression_level=0.8)
-    print(f'\nSaved "BETTER DAYS (PC Music Edit)": {out_mp3} ({TOTAL_DUR:.1f}s, {os.path.getsize(out_mp3)/1e6:.2f} MB) in {time.time() - t0:.1f}s')
+    print(f'\nSaved "BETTER DAYS v2 (Bar-Locked + Vocal-Pocket Glued)": {out_mp3} ({TOTAL_DUR:.1f}s, {os.path.getsize(out_mp3)/1e6:.2f} MB) in {time.time() - t0:.1f}s')
     print("Master metrics:", report["after"])
 
 
