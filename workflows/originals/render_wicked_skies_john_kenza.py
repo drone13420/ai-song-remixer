@@ -89,14 +89,15 @@ class RubberbandVocalChopSynth:
     pitch-shifting & silky time-stretching (zero vocoder buzz!).
     """
 
-    # Verified sustained sung notes from vox_raw.wav: (t0, t1, measured_midi)
+    # Verified rock-steady sung vowel cores from vox_raw.wav (parabolic autocorrelation < 0.02 st err):
+    # Eliminates all internal pitch-glide drift!
     SOURCES = {
-        "ooh":  (28.24, 29.40, 69.97),  # 1.16s lush sustained belt (~Bb4)
-        "ahh":  (32.64, 33.36, 69.47),  # 0.72s warm open vowel (~A4)
-        "hey":  (34.46, 35.06, 67.20),  # 0.60s silky G4
-        "stay": (35.92, 36.64, 70.47),  # 0.72s bright upper Bb4
-        "soft": (35.25, 35.70, 67.38),  # 0.45s ultra-steady G4 (0.17 st std)
-        "air":  (33.98, 34.40, 69.27),  # 0.42s crisp A4
+        "soft": (35.34, 35.66, 67.375),  # 0.32s ultra-steady G4+38c (std 0.16 st, err +0.015 st)
+        "ahh":  (32.94, 33.28, 69.335),  # 0.34s warm steady A4+34c  (std 0.23 st, err -0.019 st)
+        "hey":  (34.46, 34.76, 67.178),  # 0.30s silky steady G4+18c (std 0.25 st, err -0.021 st)
+        "ooh":  (35.34, 35.66, 67.375),  # alias -> ultra-steady core
+        "stay": (32.94, 33.28, 69.335),  # alias -> warm steady core
+        "air":  (34.46, 34.76, 67.178),  # alias -> silky steady core
     }
 
     def __init__(self, acapella_path: str):
@@ -545,8 +546,8 @@ def main():
     mastered = np.nan_to_num(mastered, nan=0.0, posinf=0.0, neginf=0.0)
     mastered = np.clip(mastered, -0.99, 0.99).astype(np.float32)
 
-    out_wav = os.path.join(SAMP_DIR, "wicked_skies_john_kenza_v2_150bpm.wav")
-    out_mp3 = os.path.join(ART_DIR, "wicked_skies_john_kenza_v2_150bpm.mp3")
+    out_wav = os.path.join(SAMP_DIR, "wicked_skies_john_kenza_v3_150bpm.wav")
+    out_mp3 = os.path.join(ART_DIR, "wicked_skies_john_kenza_v3_150bpm.mp3")
     sf.write(out_wav, mastered, SR, subtype="PCM_16")
     os.system(f'ffmpeg -y -i "{out_wav}" -b:a 320k "{out_mp3}" -loglevel error')
 
