@@ -1,6 +1,6 @@
 # Pipeline & DSP Engineering Notes
 
-Hard-won fixes from building and debugging CPU-only AI vocal covers and stem-synced remixes.
+Hard-won, verified fixes from building and debugging CPU-only AI vocal covers, headless VST3 synth/FX pipelines, TidalCycles/Strudel algorave engines, and stem-synced remixes.
 
 ## 1. DiffSinger ONNX (TIGER Electric) — Fixing Muffled / Underwater Audio
 - **Symptom**: TIGER v106 with its bundled `tgm_hifigan.onnx` sounded dark, muffled, and underwater.
@@ -16,11 +16,36 @@ Hard-won fixes from building and debugging CPU-only AI vocal covers and stem-syn
   4. Apply a **100% hard scale auto-tune** stage (WORLD vocoder) *between* DiffSinger and RVC.
   5. Feed the exact cleaned F0 directly into RVC v2 (`convert_rvc_direct_f0`) with HuBERT `vec-768-layer-12.onnx`.
 
-## 3. Stem-Synced Electronic Remixes — Pitch, Harmony & Timing
-- **Always match the stem's real chord progression**: Don't assume a single key label from metadata matches every bar. For example, TheFatRat's *MAYDAY* `KEY_1_STEM_PM.wav` cycles `Dmaj7 -> Bm7 -> F# Major -> F# Major`. Hard-tune vocal chops to exact 0.0-cent Hz per bar via WORLD (`hard_tune_chop_world`).
-- **Use true pitch-preserving time-stretching (`ffmpeg -filter:a "atempo=..."`)**, not naive beat-slicing, when changing BPM (e.g., 150 BPM -> 165 BPM = `atempo=1.1`).
-- **Always strip BOTH raw pre-roll silence AND `atempo` WSOLA latency**:
+## 3. Stem Synchronization — Pre-Roll, WSOLA Latency & Varispeed
+- **Always match the stem's real chord progression**: Never assume a single key label from metadata matches every bar (e.g., TheFatRat's *MAYDAY* `KEY_1_STEM_PM.wav` cycles `Dmaj7 -> Bm7 -> F# Major -> F# Major`).
+- **True Varispeed (Nightcore / Exact Semitone Shifts)**:
+  - Use exact 12-TET speed ratios `2**(n/12)` (e.g., `+3.00 st = 1.189207115x` -> `150 -> 178.38 BPM`) via `ffmpeg -af "asetrate=...,aresample=44100"`.
+  - Produces **0.00 ms WSOLA latency**, **0.00 ms drift**, and **0.0 cents detuning** against standard 12-TET synths.
+- **Pitch-Preserving Time-Stretching (`ffmpeg atempo`)**:
   - Commercial stem WAVs often have `+50–100 ms` of leading silence before Bar 1 Beat 1 (e.g., `+90 ms` in MAYDAY).
-  - `ffmpeg atempo` also introduces `~15–25 ms` of WSOLA frame-buffering delay.
-  - Use `ai_song_remixer.sync.stretch_and_sync_stem()` to detect pre-roll, stretch, and trim WSOLA latency automatically so transients lock within `< 3 ms` of the target grid.
-- **Give original stems their own upfront bus**: Put stems on a dedicated `mayday_bus` / `stem_bus` (`-12.5 dBFS`) and carve a `700 Hz – 2.8 kHz` EQ pocket in competing supersaws so the remix stays recognizable and clear.
+  - `ffmpeg atempo` also introduces `+5` to `+25 ms` of WSOLA frame-buffering delay depending on the ratio.
+  - **Fix**: Use `ai_song_remixer.sync.measure_grid_error_ms()` to calibrate the exact WSOLA offset once on a rhythmic stem (`KEY_1`) and trim **all** stems uniformly so they stay 100% phase-locked to each other and within `< 3 ms` of the target grid.
+
+## 4. Headless Linux VST3 Hosting (`Pedalboard` + Vital + ZamAudio + Dragonfly)
+- **Real Vital (`vitalium.vst3`)**:
+  - Prebuilt Linux `x86_64` VST3 is packaged in KXStudio's `vitalium-vst_20210315_amd64.deb` (`./usr/lib/vst3/vitalium.vst3`).
+  - Loads cleanly in `pedalboard.load_plugin()` with **772 parameters**.
+  - **Gotcha**: Many Vital parameters (unison voices, filter cutoff, envelope times, portamento) report `[None, None]` min/max bounds. Always set parameters via `plug.parameters[k].raw_value = val` (`[0.0, 1.0]`).
+  - Pass MIDI as a sorted list of `mido.Message` objects with **absolute seconds** in `msg.time`.
+- **Mono vs. Stereo VST3 Plugins**:
+  - Several ZamAudio VST3 plugins (`ZamDelay.vst3`, `ZamAutoSat.vst3`, `ZamEQ2.vst3`, `ZamPhono.vst3`) are **1-in / 1-out mono**. `_run_vst3()` in `mastering.py` automatically falls back to dual-mono processing (independent L & R instances) when a plugin rejects 2-channel input.
+- **Exact VST3 Parameter Traps**:
+  - `ZamDelay.vst3`: `feedback` and `dry_wet` are normalized `[0.0, 1.0]`, not percentages.
+  - `DragonflyPlateReverb.vst3` & `DragonflyHallReverb.vst3`: `low_cut_hz` max is `200.0 Hz`.
+  - `ZaMultiCompX2.vst3`: All 3 compressor bands default to **OFF** (`zamcomp_1_on..3_on = 0.0`) — you must explicitly set them to `1.0` to engage multiband compression!
+  - **NaN / LAME Crash Guard**: Partial band configs on `ZamEQ2.vst3` (e.g., setting `frequency_1_hz > 1400 Hz` without initializing all bands) or `ZamTube.vst3`'s WDF solver can output `NaN`, which crashes `libmp3lame` (`psymodel.c: calc_energy: Assertion 'el >= 0' failed`). Always sanitize with `np.nan_to_num()` + `np.clip()` before LUFS metering / MP3 export, verify non-silent RMS on every rendered file, and prefer `Pedalboard` `PeakFilter`/`HighShelfFilter` when you only need 1–2 EQ bands.
+
+## 5. External Synth & Pattern Engines (`Csound`, `FluidSynth`, `TidalCycles / Strudel`)
+- **Csound 6.18**: Headless `.csd` rendering with `moogladder` (24 dB/oct Huovilainen Moog ladder), `zdf_ladder`, `wgpluck2`, `vco2`, and `reverbsc` renders 72 bars in ~13s with zero errors.
+- **FluidSynth (`FluidR3_GM.sf2`)**: Renders multi-channel MIDI (`Grand Piano`, `String Ensemble`, `Brass Section`) in <2s.
+- **TidalCycles / Strudel (`@strudel/core` + `@strudel/mini`)**: Evaluate real Tidal mini-notation (`bd(5,16)`, `jux(rev)`, `every(4, ply(2))`, `off(1/8, ...)`) via Node.js `queryArc(0, N)` into JSON haps. Always filter `whole.begin == part.begin` so split/continuous haps never double-trigger.
+
+## 6. Sampling, Mixing & Mastering Hygiene
+- **Don't loop mismatched meters behind a `4/4` beat**: Never leave a `3/4` rubato classical sample (like a waltz) looping behind a `4/4` 128 BPM track; use it as a brief interrupted intro gag or drop it completely once the electronic groove enters.
+- **Dedicated upfront stem bus**: Give original remix stems their own bus (`-12.5` to `-13.5 dBFS`) and carve a `700 Hz – 2.8 kHz` pocket in competing supersaws.
+- **Fair A/B comparison**: Always normalize A/B vocal FX or mastering chains to exact ITU-R BS.1770-4 Integrated LUFS (`pyloudnorm`, e.g., `-14.0 LUFS` for FX labs, or provide a level-match toggle for `-9.0 LUFS` club masters) and check rendered RMS levels before shipping.

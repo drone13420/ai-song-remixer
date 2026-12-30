@@ -1,30 +1,40 @@
 # ai-song-remixer
 
-CPU-friendly open-source AI vocal synthesis, RVC voice conversion, and stem-synced electronic remix workflows.
+CPU-friendly open-source AI vocal synthesis, RVC voice conversion, headless VST3 synthesizers/FX, TidalCycles/Strudel algorave patterns, and stem-synced remix/original production workflows.
 
-Built for programmatic / agent-driven music production using Python, NumPy/SciPy, WORLD vocoder, FFmpeg, and ONNX Runtime (no GPU required).
+Built for programmatic / agent-driven music production using Python, Spotify `Pedalboard`, real Linux VST3 plugins (**Vital**, **Dragonfly Reverb**, **ZamAudio**), **Csound 6.18**, **FluidSynth**, **TidalCycles / Strudel**, WORLD vocoder, FFmpeg, and ONNX Runtime (no GPU required).
 
 ## Repository Layout
 
-- **`src/ai_song_remixer/`** — Reusable Python utilities:
-  - `sync.py`: Automatic stem downbeat detection, pitch-preserving `ffmpeg atempo` time-stretching, and WSOLA buffer-latency calibration/trimming so stretched stems lock within `< 3 ms` of the target BPM grid.
-- **`workflows/vocal_cover/`** — End-to-end CPU ONNX vocal cover pipeline:
-  - Stem separation (`Kim_Vocal_2.onnx`) -> Pitch extraction (`rmvpe.onnx`) -> Word alignment (`faster-whisper`) -> DiffSinger singing synthesis (**TIGER Electric** + **PC-HiFiGAN**) -> 100% scale hard auto-tune (WORLD) -> HuBERT (`vec-768-layer-12.onnx`) + Direct-F0 RVC v2.
-- **`workflows/diffsinger/`** — OpenVPI DiffSinger ONNX testing & voicebank comparison scripts (`Indigo V5`, `CHiAKi v1.8.3`, `TIGER v106`).
-- **`workflows/remixes/`** — Stem-synced maximalist electronic, hyperpop, PC Music, and glitchpop remix engines (WORLD 0.0-cent hard-tuned formant-shifted soprano vocal chops, clipped 808s, FM donks, metallic snares, supersaws, bitcrush stutters, tape-stops, and sidechain bus mixing).
-- **`docs/PIPELINE_NOTES.md`** — Hard-won DSP and ONNX model fixes discovered while building these pipelines.
+- **`src/ai_song_remixer/`** — Reusable Python audio production library:
+  - [`sync.py`](src/ai_song_remixer/sync.py): Stem downbeat detection, pitch-preserving `ffmpeg atempo` stretching, and automatic WSOLA buffer-latency calibration (`< 3 ms` grid lock).
+  - [`synth.py`](src/ai_song_remixer/synth.py): Custom modular CPU synthesizer engine (PolyBLEP oscillators, resonant SVF, fractional-delay Karplus-Strong harp, 4-Op DX7 FM EP, Roland Juno-106 stereo BBD chorus, 6-oscillator 909 metallic hats).
+  - [`vital_engine.py`](src/ai_song_remixer/vital_engine.py): Headless driver for real **Vital** (`vitalium.vst3`, 772 parameters) via Spotify `Pedalboard` with 4 custom wavetable patches.
+  - [`external_synths.py`](src/ai_song_remixer/external_synths.py): Headless drivers for **Csound 6.18** (`moogladder`, `zdf_ladder`, `wgpluck2`, `reverbsc`) and **FluidSynth** (`FluidR3_GM.sf2`).
+  - [`mastering.py`](src/ai_song_remixer/mastering.py): Studio VST3 FX & 6-stage mastering chain (`ZamDelay`, `DragonflyPlate/Hall`, Mid/Side imaging, `ZamAutoSat`, `ZaMultiCompX2`, `ZamEQ2`, `pyloudnorm` LUFS calibration, `Pedalboard` Limiter) with auto dual-mono VST3 support.
+- **`tidal_runner/`** — Node.js **TidalCycles / Strudel** (`@strudel/core`, `@strudel/mini`) pattern evaluator (`eval_pattern.mjs`) exporting cycle-accurate JSON haps.
+- **`workflows/`**:
+  - `vocal_cover/`: End-to-end CPU ONNX vocal cover pipeline (`Kim_Vocal_2` -> `rmvpe` -> `faster-whisper` -> DiffSinger TIGER + PC-HiFiGAN -> 100% Hard Auto-Tune -> HuBERT + Direct-F0 RVC v2).
+  - `vocal_fx/`: 7-chain loudness-matched (`-14.0 LUFS`) VST3 & DSP vocal effects lab (`render_vocal_fx_lab.py`).
+  - `diffsinger/`: OpenVPI DiffSinger ONNX voicebank comparison & showcase scripts.
+  - `remixes/`: Nightcore (varispeed `+3 st`), Melbourne Bounce (128 BPM), Custom Synth Bounce, Csound+FluidSynth, VST3 Mastering A/B, TidalCycles/Strudel (140 BPM), and Real Vital VST3 remixes.
+  - `originals/`: Original tracks built from free sample archives (e.g., `render_wrong_number_original.py` using Internet Archive Prank Call Archive + Musopen + 4× Vital VST3).
+- **`docs/PIPELINE_NOTES.md`** — Hard-won DSP, VST3 parameter, ONNX model, and stem-sync lessons.
 
 ## Quick Start
 
 ```bash
+# Python environment
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-# System dependency: ffmpeg (for pitch-preserving atempo time-stretching & audio conversion)
+
+# System audio engines & Linux VST3 plugins (Ubuntu/Debian)
+sudo apt-get install -y ffmpeg csound fluidsynth fluid-soundfont-gm \
+  dragonfly-reverb-vst3 zam-plugins rubberband-cli
+
+# Optional: Node.js TidalCycles / Strudel pattern runner
+cd tidal_runner && npm install
 ```
 
-## Key Verified Pipeline Fixes
-
-1. **DiffSinger TIGER muffled/underwater fix**: Replace default `tgm_hifigan.onnx` with `pc_tgm_hifigan_100.onnx` and convert mel-spectrograms from log10 to natural log (`mel * np.log(10.0)`), followed by a 2–6 kHz studio presence EQ + soft compression.
-2. **Eliminating RVC pitch glitches**: Extract per-syllable median notes with `rmvpe.onnx` (not `pyworld.harvest`), synthesize guide vocals with DiffSinger, apply 100% scale hard auto-tune via WORLD, and feed the exact target F0 directly into RVC v2 (`convert_rvc_direct_f0`) instead of re-estimating F0.
-3. **Locking time-stretched stems to the remix grid**: Always detect and strip raw WAV leading pre-roll silence (e.g., `+90 ms` in commercial stem packs) *before* running `ffmpeg -filter:a "atempo=..."`, then measure and trim `atempo`'s WSOLA buffer latency (`~15–25 ms`) so Beat 1 lands at `0.000s`.
+To use **Vital (`vitalium.vst3`)** headlessly with `vital_engine.py`, extract `vitalium.vst3` from KXStudio's `vitalium-vst` package into `~/.vst3/vitalium.vst3`.
