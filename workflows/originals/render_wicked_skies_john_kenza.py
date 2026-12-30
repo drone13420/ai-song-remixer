@@ -20,11 +20,12 @@ Structure (64 bars @ 150 BPM = 102.40s / 1:42):
 """
 
 import os
+import subprocess
 import sys
+import tempfile
 import time
 import numpy as np
 import pedalboard as pb
-import pyworld
 import soundfile as sf
 from scipy.signal import butter, sosfilt, sosfiltfilt
 
@@ -47,6 +48,7 @@ import render_mayday_melbourne_bounce as mb
 
 ART_DIR = "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/fdca354b-aedb-426f-96c2-75f942efa32b"
 SAMP_DIR = os.path.join(ART_DIR, "scratch", "john_kenza_samples")
+ACAPELLA_PATH = os.path.join(ART_DIR, "scratch", "sugar_glitch_samples", "vox_raw.wav")
 
 SR = 44100
 BPM = 150.0
@@ -79,64 +81,79 @@ def add_stereo(buf: np.ndarray, sig: np.ndarray, t_sec: float, gain: float = 1.0
         buf[i0:i1] += st[: i1 - i0]
 
 
-class VocalChopSynth:
-    """WORLD-based silky John Kenza / NCS pitched female vocal-chop synthesizer with caching."""
+class RubberbandVocalChopSynth:
+    """
+    Studio-grade Future Bass vocal chop engine:
+    Slices 6 verified sustained notes from a real human female studio acapella and uses
+    Rubberband R3 Finest (`rubberband -3 --formant`) for transparent formant-preserving
+    pitch-shifting & silky time-stretching (zero vocoder buzz!).
+    """
 
-    def __init__(self, sample_dir: str):
-        self.analyzed = {}
+    # Verified sustained sung notes from vox_raw.wav: (t0, t1, measured_midi)
+    SOURCES = {
+        "ooh":  (28.24, 29.40, 69.97),  # 1.16s lush sustained belt (~Bb4)
+        "ahh":  (32.64, 33.36, 69.47),  # 0.72s warm open vowel (~A4)
+        "hey":  (34.46, 35.06, 67.20),  # 0.60s silky G4
+        "stay": (35.92, 36.64, 70.47),  # 0.72s bright upper Bb4
+        "soft": (35.25, 35.70, 67.38),  # 0.45s ultra-steady G4 (0.17 st std)
+        "air":  (33.98, 34.40, 69.27),  # 0.42s crisp A4
+    }
+
+    def __init__(self, acapella_path: str):
+        wav, sr = sf.read(acapella_path, dtype="float32")
+        assert sr == SR
+        self.mono = wav.mean(axis=1) if wav.ndim > 1 else wav
         self.cache = {}
-        for name in ("ooh", "ahh", "hey", "stay"):
-            wav, sr = sf.read(os.path.join(sample_dir, f"{name}.wav"), dtype="float32")
-            if wav.ndim > 1:
-                wav = wav.mean(axis=1)
-            x = wav.astype(np.float64)
-            f0, t = pyworld.dio(x, SR, frame_period=5.0)
-            f0 = pyworld.stonemask(x, f0, t, SR)
-            sp = pyworld.cheaptrick(x, f0, t, SR)
-            ap = pyworld.d4c(x, f0, t, SR)
-            self.analyzed[name] = (f0, sp, ap)
+        self.tmp_dir = tempfile.mkdtemp(prefix="rb_vchops_")
+        self.src_files = {}
+        for name, (t0, t1, src_midi) in self.SOURCES.items():
+            seg = self.mono[int(round(t0 * SR)) : int(round(t1 * SR))].copy()
+            # Clean gentle fade on source edges before stretching
+            f = min(len(seg) // 10, int(0.015 * SR))
+            seg[:f] *= np.linspace(0.0, 1.0, f, dtype=np.float32)
+            seg[-f:] *= np.linspace(1.0, 0.0, f, dtype=np.float32)
+            seg = mb.norm_rms(seg, -14.0)
+            p = os.path.join(self.tmp_dir, f"src_{name}.wav")
+            sf.write(p, seg, SR)
+            self.src_files[name] = (p, len(seg) / SR, src_midi)
 
-    def render_note(self, vowel: str, midi_note: float, dur: float, formant_ratio: float = 1.14, glide_from: float | None = None) -> np.ndarray:
-        key = (vowel, round(midi_note, 2), round(dur, 3), round(formant_ratio, 2), None if glide_from is None else round(glide_from, 2))
+    def render_note(self, vowel: str, midi_note: float, dur: float, formant_preserve: bool = True) -> np.ndarray:
+        key = (vowel, round(midi_note, 2), round(dur, 3), formant_preserve)
         if key in self.cache:
             return self.cache[key]
 
-        f0_src, sp_src, ap_src = self.analyzed[vowel]
-        n_f = len(f0_src)
-        t_f = np.arange(n_f, dtype=np.float64) * 0.005
-        target_hz = midi_hz(midi_note)
+        src_path, src_dur, src_midi = self.src_files[vowel]
+        pitch_delta = float(midi_note - src_midi)
+        # Smoothly time-stretch (never compress below 0.75x or stretch above 2.2x)
+        stretch = float(np.clip(dur / max(0.15, src_dur), 0.78, 2.15))
 
-        # Gentle vibrato + optional silky pitch glide into note
-        vib = 1.0 + 0.008 * np.sin(2.0 * np.pi * 5.6 * t_f) * np.clip(t_f / 0.16, 0.0, 1.0)
-        f0_curve = np.full(n_f, target_hz, dtype=np.float64) * vib
-        if glide_from is not None:
-            g_frames = min(n_f, 12)  # 60ms silky portamento
-            f0_curve[:g_frames] = np.geomspace(midi_hz(glide_from), target_hz, g_frames)
+        out_path = os.path.join(self.tmp_dir, f"c_{len(self.cache)}.wav")
+        cmd = [
+            "rubberband",
+            "-3",                       # R3 Finest engine (transparent vocals!)
+            "-p", f"{pitch_delta:.3f}",
+            "-t", f"{stretch:.4f}",
+            "-q",
+        ]
+        if formant_preserve:
+            cmd.append("--formant")
+        cmd.extend([src_path, out_path])
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-        # Keep unvoiced consonants natural, pitch-lock voiced frames
-        f0_new = np.where(f0_src > 55.0, f0_curve, 0.0)
-
-        # Bright airy soprano formant shift
-        n_bins = sp_src.shape[1]
-        old_idx = np.arange(n_bins, dtype=np.float64)
-        src_idx = np.clip(old_idx / formant_ratio, 0, n_bins - 1)
-        sp_new = np.empty_like(sp_src)
-        for i in range(n_f):
-            sp_new[i] = np.interp(src_idx, old_idx, sp_src[i])
-
-        y = pyworld.synthesize(f0_new, sp_new, ap_src * 0.72, SR, frame_period=5.0).astype(np.float32)
-        y = np.nan_to_num(y, nan=0.0, posinf=0.0, neginf=0.0)
-
+        y, _ = sf.read(out_path, dtype="float32")
+        if y.ndim > 1:
+            y = y.mean(axis=1)
         target_len = max(64, int(round(dur * SR)))
         if len(y) > target_len:
             y = y[:target_len]
-        f_in = min(len(y) // 6, int(0.014 * SR))
-        f_out = min(len(y) // 3, int(0.055 * SR))
+        # Silky musical envelope (no clicky starts, lush fade-out)
+        f_in = min(len(y) // 5, int(0.022 * SR))
+        f_out = min(len(y) // 3, int(0.075 * SR))
         if f_in > 0:
-            y[:f_in] *= np.linspace(0.0, 1.0, f_in, dtype=np.float32)
+            y[:f_in] *= np.linspace(0.0, 1.0, f_in, dtype=np.float32) ** 0.85
         if f_out > 0:
-            y[-f_out:] *= np.linspace(1.0, 0.0, f_out, dtype=np.float32) ** 1.4
-        y = mb.norm_rms(y, -11.5)
+            y[-f_out:] *= np.linspace(1.0, 0.0, f_out, dtype=np.float32) ** 1.5
+        y = mb.norm_rms(np.nan_to_num(y), -11.5)
         self.cache[key] = y
         return y
 
@@ -247,67 +264,71 @@ def main():
     t_start = time.time()
     print(f"=== Rendering WICKED SKIES (John Kenza / Future Bass, 150 BPM, F Minor, {N_BARS} bars) ===")
 
-    # 1. Silky Pitched Female Vocal-Chop Lead Melody (F Minor / Ab Major Pentatonic!)
-    print("1/6 Synthesizing silky WORLD-pitched female vocal-chop lead melody...")
-    vc_synth = VocalChopSynth(SAMP_DIR)
+    # 1. Silky Rubberband R3 Real-Sung Female Vocal-Chop Lead (F Minor / Ab Major Sweet Spot!)
+    print("1/6 Time-stretching & pitch-shifting real human female vocal chops via Rubberband R3...")
+    vc_synth = RubberbandVocalChopSynth(ACAPELLA_PATH)
     vox_dry = np.zeros((TOTAL_LEN, 2), dtype=np.float32)
 
-    # 4-bar soaring John Kenza vocal-chop hook (step, midi, dur_steps, vowel, glide_from)
-    # F Minor / Ab Major: F5=77, G5=79, Ab5=80, Bb5=82, C6=84, Eb5=75, C5=72
+    # 4-bar soaring John Kenza vocal-chop hook in lush natural register (MIDI 63–75: Eb4..Eb5)
+    # Only ±1 to ±5 semitones from the real studio singer's G4–Bb4 notes -> 100% human warmth!
+    # (step, midi, dur_steps, vowel)
     hook_4bar = [
-        # Bar 0 (Fm9): Ab5 -> G5 -> F5 -> Eb5 -> F5
-        [(0, 80, 3.0, "ooh", 77), (3, 79, 2.0, "ahh", None), (6, 77, 3.0, "hey", None), (10, 75, 2.5, "ooh", None), (13, 77, 3.0, "stay", 75)],
-        # Bar 1 (DbMaj7): Ab5 -> Bb5 -> Ab5 -> F5 -> Eb5
-        [(0, 80, 3.0, "ahh", 77), (3, 82, 2.5, "ooh", 80), (6, 80, 3.0, "hey", None), (10, 77, 2.5, "ahh", None), (13, 75, 3.0, "ooh", None)],
-        # Bar 2 (AbMaj7): C6 -> Bb5 -> Ab5 -> G5 -> Ab5
-        [(0, 84, 3.5, "stay", 80), (4, 82, 2.0, "ooh", None), (6, 80, 3.0, "ahh", None), (10, 79, 2.5, "hey", None), (13, 80, 3.0, "ooh", 79)],
-        # Bar 3 (Eb6/9): Bb5 -> Ab5 -> G5 -> Eb5 -> F5
-        [(0, 82, 3.0, "ahh", 80), (3, 80, 2.5, "ooh", None), (6, 79, 3.5, "stay", None), (11, 75, 2.0, "hey", None), (14, 77, 2.0, "ooh", None)],
+        # Bar 0 (Fm9): Ab4 -> G4 -> F4 -> Eb4 -> F4
+        [(0, 68, 3.2, "ooh"), (3, 67, 2.4, "ahh"), (6, 65, 3.4, "hey"), (10, 63, 2.8, "soft"), (13, 65, 3.4, "stay")],
+        # Bar 1 (DbMaj7): Ab4 -> Bb4 -> Ab4 -> F4 -> Eb4
+        [(0, 68, 3.2, "ahh"), (3, 70, 2.8, "ooh"), (6, 68, 3.4, "air"), (10, 65, 2.8, "hey"), (13, 63, 3.4, "soft")],
+        # Bar 2 (AbMaj7): C5 -> Bb4 -> Ab4 -> G4 -> Ab4
+        [(0, 72, 3.8, "stay"), (4, 70, 2.4, "ooh"), (6, 68, 3.4, "ahh"), (10, 67, 2.8, "air"), (13, 68, 3.4, "ooh")],
+        # Bar 3 (Eb6/9): Bb4 -> Ab4 -> G4 -> Eb4 -> F4
+        [(0, 70, 3.2, "ahh"), (3, 68, 2.8, "ooh"), (6, 67, 3.8, "stay"), (11, 63, 2.4, "soft"), (14, 65, 2.6, "hey")],
     ]
 
     for bar in range(N_BARS):
         bt = bar * BAR
-        # Intro & Breakdown: sparse, dreamy vocal-chop echoes on downbeats
+        # Intro & Breakdown: lush long-stretched dreamy vocal-chop echoes on downbeats
         if (4 <= bar < 8) or (34 <= bar < 40):
-            st, midi, d_st, v, gf = hook_4bar[bar % 4][0]
-            chop = vc_synth.render_note(v, midi, d_st * STEP * 1.4, formant_ratio=1.14, glide_from=gf)
-            add_stereo(vox_dry, chop, bt, gain=0.72, pan=0.18 if bar % 2 == 0 else -0.18)
+            st, midi, d_st, v = hook_4bar[bar % 4][0]
+            chop = vc_synth.render_note(v, midi, d_st * STEP * 1.9, formant_preserve=True)
+            add_stereo(vox_dry, chop, bt, gain=0.78, pan=0.16 if bar % 2 == 0 else -0.16)
         # Pre-drop rising vocal-chop arpeggio (Bars 14, 46)
         elif bar in (14, 46):
-            for k, nm in enumerate([72, 75, 77, 80, 82, 84]):
-                chop = vc_synth.render_note("ooh" if k % 2 == 0 else "ahh", nm, STEP * 2.2, formant_ratio=1.16)
-                add_stereo(vox_dry, chop, bt + k * (STEP * 2.0), gain=0.75 + 0.05 * k, pan=-0.25 + 0.1 * k)
-        # Drop 1 & Final Drop: FULL soaring John Kenza vocal-chop lead!
+            for k, nm in enumerate([63, 65, 68, 70, 72, 75]):
+                chop = vc_synth.render_note("ooh" if k % 2 == 0 else "ahh", nm, STEP * 2.8, formant_preserve=True)
+                add_stereo(vox_dry, chop, bt + k * (STEP * 2.0), gain=0.78 + 0.05 * k, pan=-0.22 + 0.09 * k)
+        # Drop 1 & Final Drop: FULL lush John Kenza vocal-chop lead!
         elif (16 <= bar < 32) or (48 <= bar < 60):
             is_drop2 = bar >= 48
-            for st, midi, d_st, v, gf in hook_4bar[bar % 4]:
-                chop = vc_synth.render_note(v, midi, d_st * STEP * 1.15, formant_ratio=1.14, glide_from=gf)
-                add_stereo(vox_dry, chop, bt + st * STEP, gain=1.08 if is_drop2 else 1.0, pan=0.0)
-                # Final Drop: airy +1 octave harmonic shimmer layer!
+            for st, midi, d_st, v in hook_4bar[bar % 4]:
+                dur_s = d_st * STEP * 1.30
+                chop = vc_synth.render_note(v, midi, dur_s, formant_preserve=True)
+                # Center lead + subtle Haas stereo double (+11 ms) for wide modern pop sheen!
+                add_stereo(vox_dry, chop, bt + st * STEP, gain=1.02 if is_drop2 else 0.96, pan=-0.12)
+                add_stereo(vox_dry, chop, bt + st * STEP + 0.011, gain=0.62 if is_drop2 else 0.54, pan=+0.26)
+                # Final Drop: warm +1 octave airy harmony layer (without formant crush!)
                 if is_drop2 and st in (0, 6, 13):
-                    chop_hi = vc_synth.render_note("ooh", midi + 12, d_st * STEP * 1.0, formant_ratio=1.18)
-                    add_stereo(vox_dry, chop_hi, bt + st * STEP, gain=0.34, pan=-0.35 if st == 0 else 0.35)
-        # Outro soft resolving vocal echo
+                    chop_hi = vc_synth.render_note("ooh", midi + 12, dur_s * 1.1, formant_preserve=True)
+                    add_stereo(vox_dry, chop_hi, bt + st * STEP, gain=0.30, pan=-0.38 if st == 0 else 0.38)
+        # Outro long-stretched resolving vocal sustain
         elif bar == 60:
-            chop = vc_synth.render_note("stay", 80, 0.65, formant_ratio=1.14, glide_from=77)
-            add_stereo(vox_dry, chop, bt, gain=0.78)
+            chop = vc_synth.render_note("ooh", 68, 1.45, formant_preserve=True)
+            add_stereo(vox_dry, chop, bt, gain=0.84)
 
     vox_fx = pb.Pedalboard([
-        pb.HighpassFilter(cutoff_frequency_hz=280.0),
-        pb.PeakFilter(cutoff_frequency_hz=3200.0, gain_db=2.8, q=1.1),
-        pb.HighShelfFilter(cutoff_frequency_hz=8500.0, gain_db=2.4),
-        pb.Chorus(rate_hz=1.0, depth=0.25, mix=0.28),
-        pb.Compressor(threshold_db=-16.0, ratio=3.5, attack_ms=4.0, release_ms=65.0),
+        pb.HighpassFilter(cutoff_frequency_hz=210.0),
+        pb.PeakFilter(cutoff_frequency_hz=3100.0, gain_db=2.2, q=1.0),
+        pb.HighShelfFilter(cutoff_frequency_hz=9000.0, gain_db=2.2),
+        pb.Chorus(rate_hz=0.8, depth=0.20, mix=0.22),
+        pb.Compressor(threshold_db=-16.0, ratio=3.2, attack_ms=5.0, release_ms=70.0),
     ])(vox_dry.T, SR).T.astype(np.float32)
 
     vox_wet = _run_vst3(
         "/usr/lib/vst3/ZamDelay.vst3",
         vox_fx,
         SR,
-        {"time_ms": float(BEAT * 0.75 * 1000.0), "feedback": 0.32, "dry_wet": 0.26},
+        {"time_ms": float(BEAT * 0.75 * 1000.0), "feedback": 0.34, "dry_wet": 0.28},
     )
-    vox_wet = process_hall_fx_vst3(vox_wet, SR, wet_pct=34.0)
-    vox_bus = mb.norm_rms(np.nan_to_num(vox_wet), -10.8)
+    vox_wet = process_hall_fx_vst3(vox_wet, SR, wet_pct=38.0)
+    vox_bus = mb.norm_rms(np.nan_to_num(vox_wet), -10.5)
 
     # 2. Emotional Chords: Fm9 -> DbMaj7 -> AbMaj7 -> Eb6/9
     # Real Vital (vitalium.vst3) Massive Supersaw Stack + Crystal Pluck + Sparkle Bells + Future Lead
@@ -524,8 +545,8 @@ def main():
     mastered = np.nan_to_num(mastered, nan=0.0, posinf=0.0, neginf=0.0)
     mastered = np.clip(mastered, -0.99, 0.99).astype(np.float32)
 
-    out_wav = os.path.join(SAMP_DIR, "wicked_skies_john_kenza_150bpm.wav")
-    out_mp3 = os.path.join(ART_DIR, "wicked_skies_john_kenza_150bpm.mp3")
+    out_wav = os.path.join(SAMP_DIR, "wicked_skies_john_kenza_v2_150bpm.wav")
+    out_mp3 = os.path.join(ART_DIR, "wicked_skies_john_kenza_v2_150bpm.mp3")
     sf.write(out_wav, mastered, SR, subtype="PCM_16")
     os.system(f'ffmpeg -y -i "{out_wav}" -b:a 320k "{out_mp3}" -loglevel error')
 
