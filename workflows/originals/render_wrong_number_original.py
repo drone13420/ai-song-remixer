@@ -100,13 +100,10 @@ def main():
     v_where_full = slice_clean(prank_clean, 65.80, 67.75, target_db=-11.0) # "Where are you?!"
     v_where_hit  = slice_clean(prank_clean, 65.85, 66.25, target_db=-11.0) # "Where—" stutter slice!
 
-    # Extract a short 2-bar classical intro snippet (interrupted by phone ring!) + 1 crisp staccato piano stab
+    # Extract ONLY a brief 2-bar classical intro gag that gets interrupted by the phone ringing on Bar 2!
     hp_chop = butter(2, 240, btype="highpass", fs=SR, output="sos")
     chopin_hp = np.stack([sosfiltfilt(hp_chop, chopin_raw[:, 0]), sosfiltfilt(hp_chop, chopin_raw[:, 1])], axis=1).astype(np.float32)
     chopin_intro = slice_clean(chopin_hp, 2.0, 2.0 + 2.0 * BAR, fade_ms=25.0, target_db=-14.5)
-    # Single crisp 0.26s piano chord hit (no 3/4 waltz rhythm bleed!)
-    chopin_stab = slice_clean(chopin_hp, 2.25, 2.51, fade_ms=8.0, target_db=-13.0)
-    chopin_stab[-int(0.10 * SR):] *= np.linspace(1.0, 0.0, int(0.10 * SR), dtype=np.float32)[:, None]
 
     vox_bus = np.zeros((TOTAL_LEN, 2), dtype=np.float32)
     chopin_bus = np.zeros((TOTAL_LEN, 2), dtype=np.float32)
@@ -120,7 +117,7 @@ def main():
     hat_o = patch_metallic_909_hat(0.16, open_hat=True, rng=rng)
     ring = synth_phone_ring(1.05)
 
-    # Original F Minor / Ab Major 4-bar chord progression (harmonically locked to Chopin Op. 69 No. 1!)
+    # Original F Minor / Ab Major 4-bar chord progression
     bass_roots = [41, 37, 44, 39]  # F2, Db2, Ab2, Eb2
     saw_chords = [
         [53, 56, 60, 63, 67],  # Fm9
@@ -168,12 +165,11 @@ def main():
         root = bass_roots[c_idx]
 
         if bar < 8:
-            # Intro: Bars 0-1 Chopin solo -> Bar 2 phone interrupts -> Bar 4 Vital pluck + groove enters!
+            # Intro: Bars 0-1 Chopin solo -> Bar 2 phone interrupts -> Bar 3 Vital pluck + groove enters!
             if bar >= 3:
                 for k in range(8):
                     pluck_notes.append((t_bar + k * 2 * STEP, STEP * 1.4, pluck_arps[c_idx][k], 90))
             if bar >= 4:
-                mb.add_stereo(chopin_bus, chopin_stab, b0, gain=0.72)
                 for beat in range(4):
                     mb.add_stereo(drums_bus, kick, b0 + int(round(beat * BEAT * SR)), gain=0.78)
                     mb.add_stereo(drums_bus, hat_o, b0 + int(round((beat + 0.5) * BEAT * SR)), gain=0.35)
@@ -182,10 +178,6 @@ def main():
         elif bar < 16:
             is_build = bar >= 12
             is_last = bar == 15
-            if not is_last:
-                # Tight 4/4 syncopated Chopin piano chord stabs (zero 3/4 bleed!)
-                mb.add_stereo(chopin_bus, chopin_stab, b0, gain=0.68)
-                mb.add_stereo(chopin_bus, chopin_stab, b0 + int(round(6 * STEP * SR)), gain=0.52)
             for m in saw_chords[c_idx]:
                 saw_notes.append((t_bar, BAR * (0.25 if is_last else 0.92), m, 92 if not is_build else 106))
             if not is_build:
@@ -209,13 +201,11 @@ def main():
                     mb.add_stereo(fx_bus, (wn * (t_r ** 2.0) * 0.28).astype(np.float32), b0, gain=0.85)
 
         elif bar < 32 or (44 <= bar < 60):
-            # DROP 1 & FINAL DROP — 100% locked 4/4 Vital synths + punchy single-hit stabs (zero waltz loop!)
+            # DROP 1 & FINAL DROP — 100% pure Vital synths + club drums + vocal chops!
             is_final = bar >= 44
             energy = 1.06 if is_final else 0.98
             vel = int(min(127, 108 * energy))
 
-            if c_idx == 0:
-                mb.add_stereo(chopin_bus, chopin_stab, b0, gain=0.65 * energy)
             for m in saw_chords[c_idx]:
                 saw_notes.append((t_bar, BAR * 0.92, m, vel))
             for k in (1, 3, 5, 7):
@@ -240,8 +230,7 @@ def main():
                 lead_notes.append((t_bar + st_idx * STEP, d_steps * STEP, m_note, vel))
 
         elif bar < 40:
-            # Breakdown: Lush Vital Supersaw + Crystal Pluck + Prank Call Skit + clean downbeat stab
-            mb.add_stereo(chopin_bus, chopin_stab, b0, gain=0.70)
+            # Breakdown: Lush Vital Supersaw + Crystal Pluck + Prank Call Skit!
             for m in saw_chords[c_idx]:
                 saw_notes.append((t_bar, BAR * 0.94, m, 80))
             for k in range(8):
@@ -264,9 +253,8 @@ def main():
                 mb.add_stereo(fx_bus, (wn * (t_r ** 2.0) * 0.30).astype(np.float32), b0, gain=0.90)
 
         else:
-            # Outro: Vital Pluck + single piano stabs fading out cleanly
+            # Outro: Vital Pluck fading out cleanly
             fade_o = max(0.20, 1.0 - ((bar - 60) / 4.0))
-            mb.add_stereo(chopin_bus, chopin_stab, b0, gain=0.65 * fade_o)
             for k in (0, 2, 4, 6):
                 pluck_notes.append((t_bar + k * 2 * STEP, STEP * 1.4, pluck_arps[c_idx][k], int(88 * fade_o)))
 
