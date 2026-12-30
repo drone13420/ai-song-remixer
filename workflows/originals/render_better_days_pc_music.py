@@ -397,49 +397,54 @@ def main():
     v_saw *= (0.18 + 0.82 * sc_env)[:, None]
     v_screech *= (0.26 + 0.74 * sc_env)[:, None]
 
-    # Dynamic vocal-pocket ducking: smoothly carve 900 Hz - 3.5 kHz in v_saw & v_screech whenever vocal is active!
+    # Dynamic vocal-pocket ducking: smoothly carve 600 Hz - 4.2 kHz in v_saw & v_screech whenever vocal is active!
     vox_abs = np.abs(vox_bus.mean(axis=1))
     lp_env = butter(2, 6.0, btype="lowpass", fs=SR, output="sos")
-    vox_env = np.clip(sosfiltfilt(lp_env, vox_abs) * 4.5, 0.0, 1.0).astype(np.float32)
-    bp_pkt = butter(2, [900.0, 3500.0], btype="bandpass", fs=SR, output="sos")
-    for bus, depth in [(v_saw, 0.55), (v_screech, 0.65)]:
+    vox_env = np.clip(sosfiltfilt(lp_env, vox_abs) * 5.0, 0.0, 1.0).astype(np.float32)
+    bp_pkt = butter(2, [600.0, 4200.0], btype="bandpass", fs=SR, output="sos")
+    for bus, depth in [(v_saw, 0.75), (v_screech, 0.80)]:
         for ch in (0, 1):
             pkt = sosfiltfilt(bp_pkt, bus[:, ch]).astype(np.float32)
             bus[:, ch] -= (depth * vox_env) * pkt
 
-    # 4. Real VST3 Vocal FX + Shared Music+Vocal Glue + 6-Stage VST3 Studio Mastering!
-    print("4. Applying VST3 Vocal FX (ZamDelay + DragonflyPlate), Vocal-Pocket Ducking & 6-Stage VST3 Master...")
+    # 4. Real VST3 Vocal FX + Crisp Presence Lift + Shared Music+Vocal Glue + 6-Stage VST3 Master!
+    print("4. Applying VST3 Vocal FX (ZamDelay + DragonflyPlate), +4 dB Upfront Vocal Balance & 6-Stage Master...")
+    import pedalboard as pb
     vox_fx = process_vocal_fx_vst3(vox_bus, sr=SR, bpm=BPM)
-    # Gentle 24% kick sidechain on vox_fx during drops so the vocal sits INSIDE the groove!
-    vox_fx *= (0.76 + 0.24 * sc_env)[:, None]
+    vox_polish = pb.Pedalboard([
+        pb.PeakFilter(cutoff_frequency_hz=3200.0, gain_db=2.8, q=1.1),
+        pb.HighShelfFilter(cutoff_frequency_hz=8500.0, gain_db=2.0),
+    ])
+    vox_fx = vox_polish(vox_fx.T.astype(np.float32), SR).T.astype(np.float32)
+    # Subtle 12% kick sidechain on vox_fx during drops so consonants stay razor clear
+    vox_fx *= (0.88 + 0.12 * sc_env)[:, None]
     for pb_bar in (15, 47):
         vox_fx[int(round((pb_bar + 0.78) * BAR * SR)) : int(round((pb_bar + 1.0) * BAR * SR))] = 0.0
     vox_fx[o_cut:] = 0.0
 
-    # Glue synths + vocals together through a gentle bus compressor before summing with kick/bass
-    import pedalboard as pb
+    # Glue synths + upfront vocals together through a gentle bus compressor
     music_vox_bus = (
-        mb.norm_rms(v_saw, -15.8)
-        + mb.norm_rms(vox_fx, -14.2)
-        + mb.norm_rms(v_screech, -17.0)
-        + mb.norm_rms(v_bells, -17.6)
+        mb.norm_rms(v_saw, -17.6)
+        + mb.norm_rms(vox_fx, -10.2)   # +4.0 dB upfront lead vocal!
+        + mb.norm_rms(v_screech, -19.2)
+        + mb.norm_rms(v_bells, -18.8)
     )
-    glue = pb.Pedalboard([pb.Compressor(threshold_db=-16.0, ratio=2.2, attack_ms=15.0, release_ms=85.0)])
+    glue = pb.Pedalboard([pb.Compressor(threshold_db=-14.0, ratio=2.0, attack_ms=18.0, release_ms=85.0)])
     music_vox_bus = glue(music_vox_bus.T.astype(np.float32), SR).T.astype(np.float32)
 
     mix_sum = (
-        mb.norm_rms(drums_bus, -14.6)
-        + mb.norm_rms(v_donk, -14.8)
+        mb.norm_rms(drums_bus, -15.0)
+        + mb.norm_rms(v_donk, -15.2)
         + music_vox_bus
-        + mb.norm_rms(fx_bus, -20.8)
+        + mb.norm_rms(fx_bus, -21.2)
     )
 
     mastered, report = master_track_vst3(mix_sum, sr=SR, target_lufs=-7.5, ceiling_db=-1.0)
     mastered[-int(0.15 * SR):] *= np.linspace(1.0, 0.0, int(0.15 * SR), dtype=np.float32)[:, None]
 
-    out_mp3 = os.path.join(ART_DIR, "better_days_pc_music_v2.mp3")
+    out_mp3 = os.path.join(ART_DIR, "better_days_pc_music_v3.mp3")
     sf.write(out_mp3, mastered, SR, format="MP3", compression_level=0.8)
-    print(f'\nSaved "BETTER DAYS v2 (Bar-Locked + Vocal-Pocket Glued)": {out_mp3} ({TOTAL_DUR:.1f}s, {os.path.getsize(out_mp3)/1e6:.2f} MB) in {time.time() - t0:.1f}s')
+    print(f'\nSaved "BETTER DAYS v3 (Upfront Vocals)": {out_mp3} ({TOTAL_DUR:.1f}s, {os.path.getsize(out_mp3)/1e6:.2f} MB) in {time.time() - t0:.1f}s')
     print("Master metrics:", report["after"])
 
 
