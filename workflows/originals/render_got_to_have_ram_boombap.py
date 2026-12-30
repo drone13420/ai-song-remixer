@@ -175,7 +175,7 @@ def synth_dj_scratch(dur: float = 0.38) -> np.ndarray:
     raw = np.tanh((np.sin(phase) + 0.45 * np.sign(np.sin(phase * 1.5))) * 1.9)
     bp = butter(2, [650.0, 4200.0], btype="bandpass", fs=SR, output="sos")
     sig = sosfilt(bp, raw).astype(np.float32)
-    env = np.sin(np.pi * np.linspace(0.0, 1.0, n, dtype=np.float32)) ** 0.7
+    env = np.maximum(0.0, np.sin(np.pi * np.linspace(0.0, 1.0, n, dtype=np.float32))) ** 0.7
     # Rhythmic fader cut in the middle
     fader = 0.15 + 0.85 * (np.sin(2.0 * np.pi * 10.4 * t) > -0.2)
     return (sig * env * fader).astype(np.float32)
@@ -213,127 +213,151 @@ def main():
     t_start = time.time()
     print(f"=== Rendering I GOT TO HAVE IT (DDR5) — 90 BPM Ed O.G. Boom-Bap ({N_BARS} bars / {TOTAL_DUR:.1f}s) ===")
 
-    # 1. Generate Bar-Locked 90s East Coast MC Lead + Crew Call-and-Response Hook
-    print("1/5 Synthesizing dry upfront 90s East Coast MC vocals & crew hook shouts...")
+    # 1. Generate Half-Bar Snare-Locked 90s East Coast MC Lead + End-Rhyme Punch-Ins + Crew Hook
+    print("1/5 Synthesizing half-bar snare-locked MC vocals (am_onyx), Beat-4 rhyme punch-ins, & crew shouts...")
     kokoro = Kokoro(KOKORO_ONNX, KOKORO_VOICES)
-    tmp_dir = tempfile.mkdtemp(prefix="boombap_ram_")
+    tmp_dir = tempfile.mkdtemp(prefix="boombap_ram_v2_")
 
-    # Classic Ed O.G. call-and-response hook ("I got to have it! / We got to have it!")
-    hook_lines = [
-        (0, 0.0, 2.3, "D D R five, yeah I got to have it!",     True, "Got to have it!"),
-        (1, 0.0, 3.6, "H B M two eating wafers like a bad habit.", True, None),
-        (2, 0.0, 2.3, "Thirty two gigs, man I got to have it!",   True, "Got to have it!"),
-        (3, 0.0, 3.6, "Every fab line booked, now the shelf static.", True, "Sold out!"),
-        (4, 0.0, 2.3, "Cleanroom locked, yeah we got to have it!", True, "Got to have it!"),
-        (5, 0.0, 3.6, "Stacking high bandwidth while we pay the bracket.", True, None),
-        (6, 0.0, 2.3, "Memory crunch, man I got to have it!",     True, "D D R five!"),
-        (7, 0.0, 3.6, "No DIMMs on the rack, that's the silicon racket!", True, "Word!"),
+    # Each bar is split into TWO rhythmic half-bar pockets:
+    #   Part A starts on Beat 1.0 (locks into Beat 2 snare!)
+    #   Part B starts on Beat 2.55 (swung pickup, lands the rhyme squarely on Beat 4 snare!)
+    # Format: (bar, partA_txt, partB_txt, punch_rhyme_word_or_None, is_hook, crew_shout_or_None)
+    hook_bars = [
+        (0, "D-D-R five!",             "Yeah I got to have it!",           "have it!",     True, "Got to have it!"),
+        (1, "H-B-M two!",              "Eating wafers like a bad habit!",  "bad habit!",   True, None),
+        (2, "Thirty-two gigs!",        "Man I got to have it!",            "have it!",     True, "Got to have it!"),
+        (3, "Every fab line booked!",  "Now the shelf stay static!",       "stay static!", True, "Sold out!"),
+        (4, "Cleanroom locked!",       "Yeah we got to have it!",          "have it!",     True, "Got to have it!"),
+        (5, "Stacking high bandwidth!","While we pay the bracket!",        "the bracket!", True, None),
+        (6, "Memory crunch!",          "Man I got to have it!",            "have it!",     True, "D-D-R five!"),
+        (7, "No DIMMs on the rack!",   "That's the silicon racket!",       "racket!",      True, "Word!"),
     ]
 
-    script_bars = [
+    bars_data = [
         # Intro (0-4)
-        (0, 0.4, 3.3, "Yo, turn the Rhodes up... ninety one Boston boom bap in the building.", False, None),
-        (2, 0.2, 3.5, "Twenty twenty six, tryna build a rig... where the D D R five at? Check it!", False, "Check it!"),
+        (0, "Yo! Turn the Rhodes up!",   "Ninety-one Boston boom-bap!",     None, False, None),
+        (2, "Twenty-twenty-six!",        "Where the D-D-R five at?! Check it!", None, False, "Check it!"),
     ]
     # Hook 1 (4-12)
-    for off, bo, dur_b, txt, is_h, crew in hook_lines:
-        script_bars.append((4 + off, bo, dur_b, txt, is_h, crew))
+    for off, pa, pb_t, pr, ih, cr in hook_bars:
+        bars_data.append((4 + off, pa, pb_t, pr, ih, cr))
 
     # Verse 1 — Street-Smart Boston Fab Storytelling (12-24)
     verse1 = [
-        (12, "Step out the crib with my cash folded neat,", None),
-        (13, "Down to the shop on the Mass Ave street.", None),
-        (14, "Got the brand new board and the chip in the bag,", None),
-        (15, "Just need two sticks so the rig don't lag.", "That's right!"),
-        (16, "Clerk shook his head, said bro you out of luck,", None),
-        (17, "Thirty two gigs cost three hundred bucks!", "Three hundred?!"),
-        (18, "I said wait a minute, how the DRAM go dry?", None),
-        (19, "He said H B M two eating wafers up high.", None),
-        (20, "Three times the silicon per gigabyte made,", None),
-        (21, "Through silicon vias getting priority paid.", "Paid!"),
-        (22, "Fabs shifted over to the A I stack,", None),
-        (23, "Left the everyday builder with his back on the mat!", "Word up!"),
+        (12, "Step out the crib,",       "with my cash folded neat!",       "folded neat!",    None),
+        (13, "Down to the shop,",        "on the Mass Ave street!",         "Ave street!",     None),
+        (14, "Brand new board,",         "and the chip in the bag!",        "in the bag!",     None),
+        (15, "Just need two sticks,",    "so the rig don't lag!",           "don't lag!",      "That's right!"),
+        (16, "Clerk shook his head,",    "said bro you out of luck!",       "out of luck!",    None),
+        (17, "Thirty-two gigs,",         "cost three hundred bucks!",       "hundred bucks!",  "Three hundred?!"),
+        (18, "I said wait a minute,",    "how the D-RAM go dry?!",          "go dry!",         None),
+        (19, "He said H-B-M two,",       "eating wafers up high!",          "up high!",        None),
+        (20, "Three times the die,",     "per gigabyte made!",              "byte made!",      None),
+        (21, "Through-silicon vias,",    "getting priority paid!",          "priority paid!",  "Paid!"),
+        (22, "Fabs shifted over,",       "to the A-I stack!",               "A-I stack!",      None),
+        (23, "Left the everyday builder,","with his back on the mat!",      "on the mat!",     "Word up!"),
     ]
-    for b, txt, crew in verse1:
-        script_bars.append((b, 0.0, 3.6, txt, False, crew))
+    for b, pa, pb_t, pr, cr in verse1:
+        bars_data.append((b, pa, pb_t, pr, False, cr))
 
     # Hook 2 (24-32)
-    for off, bo, dur_b, txt, is_h, crew in hook_lines:
-        script_bars.append((24 + off, bo, dur_b, txt, is_h, crew))
+    for off, pa, pb_t, pr, ih, cr in hook_bars:
+        bars_data.append((24 + off, pa, pb_t, pr, ih, cr))
 
     # Verse 2 — Hyperscalers vs. The Everyday Builder (32-40)
     verse2 = [
-        (32, "See it's simple economics when you read the sheet,", None),
-        (33, "Data centers buying every wafer off the street.", None),
-        (34, "CoWoS lines backed up straight into next year,", None),
-        (35, "Consumer D D R five stuck in first gear.", "First gear!"),
-        (36, "Used to grab a kit for a smooth ninety nine,", None),
-        (37, "Now you waiting on a restock refreshing online.", None),
-        (38, "Still rocking sixteen gigs, keeping it real,", None),
-        (39, "Til the foundries break ground and remember the deal!", "Sayin' somethin'!"),
+        (32, "Simple economics,",        "when you read the sheet!",        "read the sheet!", None),
+        (33, "Data centers buying,",     "every wafer off the street!",     "off the street!", None),
+        (34, "Co-Woss lines backed up,", "straight into next year!",        "next year!",      None),
+        (35, "Consumer D-D-R five,",     "stuck in first gear!",            "first gear!",     "First gear!"),
+        (36, "Used to grab a kit,",      "for a smooth ninety-nine!",       "ninety-nine!",    None),
+        (37, "Now you waiting on a drop,","refreshing online!",             "online!",         None),
+        (38, "Still rocking sixteen,",   "and keeping it real!",            "keeping it real!",None),
+        (39, "Til the foundries wake up,","and remember the deal!",         "the deal!",       "Sayin' somethin'!"),
     ]
-    for b, txt, crew in verse2:
-        script_bars.append((b, 0.0, 3.6, txt, False, crew))
+    for b, pa, pb_t, pr, cr in verse2:
+        bars_data.append((b, pa, pb_t, pr, False, cr))
 
     # Final Hook (40-46) + Dusty Jazz Outro (46-48)
-    for off, bo, dur_b, txt, is_h, crew in hook_lines[:6]:
-        script_bars.append((40 + off, bo, dur_b, txt, is_h, crew))
-    script_bars.append((46, 0.0, 3.5, "Yeah... wafer allocation blues... keep your D D R four safe.", False, None))
-    script_bars.append((47, 0.2, 3.3, "Boston boom bap, we out. Peace!", False, None))
+    for off, pa, pb_t, pr, ih, cr in hook_bars[:6]:
+        bars_data.append((40 + off, pa, pb_t, pr, ih, cr))
+    bars_data.append((46, "Yeah! Wafer allocation blues!", "Keep your D-D-R four safe!", None, False, None))
+    bars_data.append((47, "Boston boom-bap, we out!",      "Peace!",                     None, False, None))
 
     lead_vox = np.zeros((TOTAL_LEN, 2), dtype=np.float32)
+    punch_vox = np.zeros((TOTAL_LEN, 2), dtype=np.float32)
     crew_vox = np.zeros((TOTAL_LEN, 2), dtype=np.float32)
     cache_lines = {}
 
-    for idx, (bar, bo, dur_b, txt, is_hook, crew_txt) in enumerate(script_bars):
-        t_pos = bar * BAR + bo * BEAT
-        key = (txt, round(dur_b, 2))
-        if key not in cache_lines:
-            cache_lines[key] = synth_rap_line(kokoro, tmp_dir, idx, txt, dur_b * BEAT, voice="am_adam", speed=1.14, pitch_st=-0.4, target_db=-9.8)
-        line_sig = cache_lines[key]
-        add_stereo(lead_vox, line_sig, t_pos, gain=1.06 if is_hook else 1.0, pan=0.0)
+    def get_cached(tag: str, txt: str, dur_s: float, voice: str, speed: float, pitch_st: float, db: float, idx_id: int) -> np.ndarray:
+        k = (tag, txt, round(dur_s, 2), voice, round(pitch_st, 2))
+        if k not in cache_lines:
+            cache_lines[k] = synth_rap_line(kokoro, tmp_dir, idx_id, txt, dur_s, voice=voice, speed=speed, pitch_st=pitch_st, target_db=db)
+        return cache_lines[k]
 
-        # Classic 90s crew punch-in doubles on Hook lines!
+    for idx, (bar, pa, pb_t, punch_w, is_hook, crew_txt) in enumerate(bars_data):
+        # Part A: lands on Beat 1.0 (step 0), fits tightly into 1.65 beats so it punches Beat 2 snare!
+        sig_a = get_cached("A", pa, 1.62 * BEAT, "am_onyx", 1.24, -0.4, -9.6, idx * 4)
+        t_a = step_time(bar, 0)
+        add_stereo(lead_vox, sig_a, t_a, gain=1.08 if is_hook else 1.02, pan=0.0)
+
+        # Part B: swung pickup at step 9 (~Beat 2.35), lands rhyme right on Beat 4 snare!
+        dur_b = (1.50 if (is_hook and crew_txt) else 1.78) * BEAT
+        sig_b = get_cached("B", pb_t, dur_b, "am_onyx", 1.24, -0.4, -9.4, idx * 4 + 1)
+        t_b = step_time(bar, 9)
+        add_stereo(lead_vox, sig_b, t_b, gain=1.10 if is_hook else 1.04, pan=0.0)
+
+        # Wide Hook double-ups
         if is_hook:
-            add_stereo(lead_vox, line_sig, t_pos + 0.018, gain=0.38, pan=-0.38)
-            add_stereo(lead_vox, line_sig, t_pos + 0.025, gain=0.38, pan=+0.38)
+            add_stereo(lead_vox, sig_a, t_a + 0.015, gain=0.40, pan=-0.38)
+            add_stereo(lead_vox, sig_a, t_a + 0.021, gain=0.40, pan=+0.38)
+            add_stereo(lead_vox, sig_b, t_b + 0.015, gain=0.42, pan=-0.40)
+            add_stereo(lead_vox, sig_b, t_b + 0.022, gain=0.42, pan=+0.40)
 
-        # Call-and-Response Crew Shouts (am_fenrir L + am_onyx R!)
+        # Classic 90s East Coast End-Rhyme Punch-In ("Double-Up" right on Beat 4!)
+        if punch_w and not is_hook:
+            sig_p = get_cached("P", punch_w, 0.72 * BEAT, "am_fenrir", 1.26, -0.6, -10.8, idx * 4 + 2)
+            # Align punch-in end with Part B end (right over the rhyming word on Beat 4!)
+            t_p = max(t_b, t_b + len(sig_b) / SR - len(sig_p) / SR - 0.02)
+            add_stereo(punch_vox, sig_p, t_p, gain=0.58, pan=-0.26)
+            add_stereo(punch_vox, sig_p, t_p + 0.014, gain=0.58, pan=+0.26)
+
+        # Call-and-Response Crew Shouts (am_fenrir L + am_adam R!)
         if crew_txt:
-            t_crew = bar * BAR + (2.55 * BEAT if (is_hook and dur_b < 2.6) else 3.30 * BEAT)
-            ck1 = ("c1", crew_txt)
-            ck2 = ("c2", crew_txt)
-            if ck1 not in cache_lines:
-                cache_lines[ck1] = synth_rap_line(kokoro, tmp_dir, 400 + idx, crew_txt, BEAT * 1.15, voice="am_fenrir", speed=1.15, pitch_st=-0.8, target_db=-10.5)
-                cache_lines[ck2] = synth_rap_line(kokoro, tmp_dir, 600 + idx, crew_txt, BEAT * 1.15, voice="am_onyx",   speed=1.17, pitch_st=+0.8, target_db=-10.5)
-            add_stereo(crew_vox, cache_lines[ck1], t_crew, gain=0.72, pan=-0.44)
-            add_stereo(crew_vox, cache_lines[ck2], t_crew + 0.016, gain=0.72, pan=+0.44)
+            t_crew = step_time(bar, 14) if not is_hook else step_time(bar, 13)
+            c1 = get_cached("C1", crew_txt, 0.95 * BEAT, "am_fenrir", 1.22, -0.8, -10.4, 1000 + idx * 2)
+            c2 = get_cached("C2", crew_txt, 0.95 * BEAT, "am_adam",   1.24, +0.8, -10.4, 1000 + idx * 2 + 1)
+            add_stereo(crew_vox, c1, t_crew, gain=0.72, pan=-0.46)
+            add_stereo(crew_vox, c2, t_crew + 0.016, gain=0.72, pan=+0.46)
 
-    # Dry, warm, in-your-face 90s East Coast vocal bus (minimal room, punchy 3 kHz clarity)
+    # Raw, punchy 90s East Coast analog console vocal chain (chest warmth + SM7B bite + tube grit)
     lead_fx = pb.Pedalboard([
-        pb.HighpassFilter(cutoff_frequency_hz=110.0),
-        pb.PeakFilter(cutoff_frequency_hz=2900.0, gain_db=2.8, q=1.1),
-        pb.Compressor(threshold_db=-17.0, ratio=4.0, attack_ms=3.5, release_ms=60.0),
-    ])(lead_vox.T, SR).T.astype(np.float32)
+        pb.HighpassFilter(cutoff_frequency_hz=100.0),
+        pb.PeakFilter(cutoff_frequency_hz=185.0, gain_db=2.2, q=0.9),
+        pb.PeakFilter(cutoff_frequency_hz=3200.0, gain_db=3.2, q=1.1),
+        pb.Distortion(drive_db=5.5),
+        pb.Compressor(threshold_db=-18.0, ratio=5.0, attack_ms=2.5, release_ms=48.0),
+    ])((lead_vox + punch_vox * 0.72).T, SR).T.astype(np.float32)
+
     lead_wet = _run_vst3(
         "/usr/lib/vst3/DragonflyPlateReverb.vst3",
         lead_fx,
         SR,
-        {"dry_level": 93.0, "early_level": 8.0, "late_level": 9.0, "decay_s": 0.72, "low_cut_hz": 200.0, "high_cut_hz": 5200.0},
+        {"dry_level": 94.0, "early_level": 7.0, "late_level": 8.0, "decay_s": 0.65, "low_cut_hz": 200.0, "high_cut_hz": 5000.0},
     )
 
     crew_fx = pb.Pedalboard([
-        pb.HighpassFilter(cutoff_frequency_hz=220.0),
-        pb.PeakFilter(cutoff_frequency_hz=2600.0, gain_db=2.5, q=1.0),
-        pb.Distortion(drive_db=3.5),
+        pb.HighpassFilter(cutoff_frequency_hz=240.0),
+        pb.PeakFilter(cutoff_frequency_hz=2600.0, gain_db=2.8, q=1.0),
+        pb.Distortion(drive_db=6.0),
     ])(crew_vox.T, SR).T.astype(np.float32)
     crew_wet = _run_vst3(
         "/usr/lib/vst3/ZamDelay.vst3",
         crew_fx,
         SR,
-        {"time_ms": float(BEAT * 0.5 * 1000.0), "feedback": 0.25, "dry_wet": 0.22},
+        {"time_ms": float(BEAT * 0.5 * 1000.0), "feedback": 0.24, "dry_wet": 0.22},
     )
-    vox_bus = mb.norm_rms(np.nan_to_num(lead_wet + crew_wet * 0.65), -9.6)
+    vox_bus = mb.norm_rms(np.nan_to_num(lead_wet + crew_wet * 0.65), -9.4)
 
     # 2. Chopped Jazz-Soul Rhodes, Warm Horn Stabs & Walking Upright Bass (FluidSynth!)
     print("2/5 Rendering FluidSynth Jazz-Soul Rhodes, Brass/Sax horn stabs, & Upright Bass...")
@@ -505,8 +529,8 @@ def main():
     mastered = np.nan_to_num(mastered, nan=0.0, posinf=0.0, neginf=0.0)
     mastered = np.clip(mastered, -0.99, 0.99).astype(np.float32)
 
-    out_wav = os.path.join(SAMP_DIR, "got_to_have_ram_boombap_90bpm.wav")
-    out_mp3 = os.path.join(ART_DIR, "got_to_have_ram_boombap_90bpm.mp3")
+    out_wav = os.path.join(SAMP_DIR, "got_to_have_ram_boombap_v2_90bpm.wav")
+    out_mp3 = os.path.join(ART_DIR, "got_to_have_ram_boombap_v2_90bpm.mp3")
     sf.write(out_wav, mastered, SR, subtype="PCM_16")
     os.system(f'ffmpeg -y -i "{out_wav}" -b:a 320k "{out_mp3}" -loglevel error')
 
