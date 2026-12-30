@@ -100,15 +100,13 @@ def main():
     v_where_full = slice_clean(prank_clean, 65.80, 67.75, target_db=-11.0) # "Where are you?!"
     v_where_hit  = slice_clean(prank_clean, 65.85, 66.25, target_db=-11.0) # "Where—" stutter slice!
 
-    # Slice 4 lush 1-bar classical piano phrases from Musopen Chopin Waltz in Ab Major
+    # Extract a short 2-bar classical intro snippet (interrupted by phone ring!) + 1 crisp staccato piano stab
     hp_chop = butter(2, 240, btype="highpass", fs=SR, output="sos")
     chopin_hp = np.stack([sosfiltfilt(hp_chop, chopin_raw[:, 0]), sosfiltfilt(hp_chop, chopin_raw[:, 1])], axis=1).astype(np.float32)
-    chopin_chops = [
-        slice_clean(chopin_hp, 2.2, 2.2 + BAR * 0.96, fade_ms=20.0, target_db=-14.0),
-        slice_clean(chopin_hp, 6.4, 6.4 + BAR * 0.96, fade_ms=20.0, target_db=-14.0),
-        slice_clean(chopin_hp, 11.0, 11.0 + BAR * 0.96, fade_ms=20.0, target_db=-14.0),
-        slice_clean(chopin_hp, 15.5, 15.5 + BAR * 0.96, fade_ms=20.0, target_db=-14.0),
-    ]
+    chopin_intro = slice_clean(chopin_hp, 2.0, 2.0 + 2.0 * BAR, fade_ms=25.0, target_db=-14.5)
+    # Single crisp 0.26s piano chord hit (no 3/4 waltz rhythm bleed!)
+    chopin_stab = slice_clean(chopin_hp, 2.25, 2.51, fade_ms=8.0, target_db=-13.0)
+    chopin_stab[-int(0.10 * SR):] *= np.linspace(1.0, 0.0, int(0.10 * SR), dtype=np.float32)[:, None]
 
     vox_bus = np.zeros((TOTAL_LEN, 2), dtype=np.float32)
     chopin_bus = np.zeros((TOTAL_LEN, 2), dtype=np.float32)
@@ -123,7 +121,6 @@ def main():
     ring = synth_phone_ring(1.05)
 
     # Original F Minor / Ab Major 4-bar chord progression (harmonically locked to Chopin Op. 69 No. 1!)
-    # Bar 0: Fm9 (F-Ab-C-Eb-G) | Bar 1: DbMaj7 (Db-F-Ab-C) | Bar 2: AbMaj7 (Ab-C-Eb-G) | Bar 3: Eb7sus4 (Eb-Ab-Bb-Db)
     bass_roots = [41, 37, 44, 39]  # F2, Db2, Ab2, Eb2
     saw_chords = [
         [53, 56, 60, 63, 67],  # Fm9
@@ -137,7 +134,6 @@ def main():
         [68, 72, 75, 79, 84, 79, 75, 72],  # AbMaj7
         [63, 67, 70, 75, 79, 75, 70, 67],  # Eb
     ]
-    # Catchy original French-House / Electro-Bounce lead melody!
     lead_hooks = [
         [(0, 72, 1.5), (3, 75, 1.5), (6, 77, 1.8), (10, 75, 1.5), (14, 72, 1.5)],
         [(0, 77, 1.5), (3, 75, 1.5), (6, 72, 1.8), (10, 68, 1.8), (14, 72, 1.5)],
@@ -148,25 +144,21 @@ def main():
     pluck_notes, saw_notes, bass_notes, lead_notes = [], [], [], []
     pre_drop_bars = [15, 43]
 
-    # Place iconic Prank Call vocal skit & drop callouts!
-    mb.add_stereo(fx_bus, ring, int(0.10 * SR), gain=0.45)
-    mb.add_stereo(vox_bus, v_hello, int(round(1.0 * BAR * SR)), gain=1.0)
+    # Brief 2-bar classical piano intro that gets interrupted by the phone ringing on Bar 2!
+    mb.add_stereo(chopin_bus, chopin_intro, 0, gain=0.95)
+    mb.add_stereo(fx_bus, ring, int(round(2.0 * BAR * SR)), gain=0.55)
+    mb.add_stereo(vox_bus, v_hello, int(round((2.0 * BAR + 1.15) * SR)), gain=1.05)
     mb.add_stereo(vox_bus, v_hit_car, int(round(4.0 * BAR * SR)), gain=1.05)
     mb.add_stereo(vox_bus, v_windshield, int(round(6.0 * BAR * SR)), gain=1.0)
     mb.add_stereo(vox_bus, v_yes_did, int(round(11.0 * BAR * SR)), gain=1.05)
-    # Pre-Drop 1 Punchline (Bar 15, beats 1-4): "Yeah, don't lie to me!" -> DROP 1!
     mb.add_stereo(vox_bus, v_dont_lie, int(round((15.0 * BAR + 0.35 * BEAT) * SR)), gain=1.22)
-    # Drop 1 rhythmic vocal adlibs
     mb.add_stereo(vox_bus, v_hit_car, int(round(23.2 * BAR * SR)), gain=0.95, pan=-0.25)
     mb.add_stereo(vox_bus, v_yes_did, int(round(31.2 * BAR * SR)), gain=0.95, pan=0.25)
-    # Breakdown skit (Bars 32-40)
     mb.add_stereo(vox_bus, v_listen_pal, int(round(33.0 * BAR * SR)), gain=1.05)
     mb.add_stereo(vox_bus, v_no_note, int(round(37.0 * BAR * SR)), gain=1.05)
-    # Pre-Drop 2 Stutter Build (Bar 43): "WHERE—WHERE—WHERE—WHERE ARE YOU?!" -> FINAL DROP!
     for k in range(4):
         mb.add_stereo(vox_bus, v_where_hit, int(round((42.5 * BAR + k * 0.5 * BEAT) * SR)), gain=1.05, pan=-0.3 if k % 2 == 0 else 0.3)
     mb.add_stereo(vox_bus, v_where_full, int(round((43.0 * BAR + 0.1 * BEAT) * SR)), gain=1.25)
-    # Outro callback
     mb.add_stereo(vox_bus, v_hello, int(round(62.0 * BAR * SR)), gain=0.85)
 
     for bar in range(N_BARS):
@@ -175,24 +167,25 @@ def main():
         c_idx = bar % 4
         root = bass_roots[c_idx]
 
-        # Section map:
-        # 0-8: Intro | 8-16: Groove & Build 1 | 16-32: Drop 1 | 32-40: Breakdown | 40-44: Build 2 | 44-60: Final Drop | 60-64: Outro
         if bar < 8:
-            # Intro: Musopen Chopin piano chops + Vital Crystal Pluck!
-            mb.add_stereo(chopin_bus, chopin_chops[c_idx], b0, gain=0.95)
-            for k in range(8):
-                pluck_notes.append((t_bar + k * 2 * STEP, STEP * 1.4, pluck_arps[c_idx][k], 90))
+            # Intro: Bars 0-1 Chopin solo -> Bar 2 phone interrupts -> Bar 4 Vital pluck + groove enters!
+            if bar >= 3:
+                for k in range(8):
+                    pluck_notes.append((t_bar + k * 2 * STEP, STEP * 1.4, pluck_arps[c_idx][k], 90))
             if bar >= 4:
+                mb.add_stereo(chopin_bus, chopin_stab, b0, gain=0.72)
                 for beat in range(4):
                     mb.add_stereo(drums_bus, kick, b0 + int(round(beat * BEAT * SR)), gain=0.78)
                     mb.add_stereo(drums_bus, hat_o, b0 + int(round((beat + 0.5) * BEAT * SR)), gain=0.35)
                     bass_notes.append((t_bar + (beat + 0.5) * BEAT, BEAT * 0.44, root, 92))
 
         elif bar < 16:
-            # Verse Groove (8-11) + Build 1 (12-15)
             is_build = bar >= 12
             is_last = bar == 15
-            mb.add_stereo(chopin_bus, chopin_chops[c_idx], b0, gain=0.85)
+            if not is_last:
+                # Tight 4/4 syncopated Chopin piano chord stabs (zero 3/4 bleed!)
+                mb.add_stereo(chopin_bus, chopin_stab, b0, gain=0.68)
+                mb.add_stereo(chopin_bus, chopin_stab, b0 + int(round(6 * STEP * SR)), gain=0.52)
             for m in saw_chords[c_idx]:
                 saw_notes.append((t_bar, BAR * (0.25 if is_last else 0.92), m, 92 if not is_build else 106))
             if not is_build:
@@ -207,7 +200,7 @@ def main():
                 div = 4 if b_idx == 0 else (8 if b_idx == 1 else (16 if b_idx == 2 else 32))
                 for k in range(div):
                     if is_last and k >= int(div * 0.25):
-                        continue  # Leave Bar 15 open for "Yeah, don't lie to me!" pre-drop!
+                        continue
                     mb.add_stereo(drums_bus, snare_b, b0 + int(round((k / div) * BAR * SR)), gain=0.40 + 0.50 * (b_idx / 3.0))
                 if b_idx == 0:
                     n_r = int(round(3.15 * BAR * SR))
@@ -216,13 +209,13 @@ def main():
                     mb.add_stereo(fx_bus, (wn * (t_r ** 2.0) * 0.28).astype(np.float32), b0, gain=0.85)
 
         elif bar < 32 or (44 <= bar < 60):
-            # DROP 1 (16-31) & FINAL DROP (44-59)!
+            # DROP 1 & FINAL DROP — 100% locked 4/4 Vital synths + punchy single-hit stabs (zero waltz loop!)
             is_final = bar >= 44
             energy = 1.06 if is_final else 0.98
             vel = int(min(127, 108 * energy))
 
-            # Filtered Chopin piano chops riding behind the French-House supersaws!
-            mb.add_stereo(chopin_bus, chopin_chops[c_idx], b0, gain=0.68 * energy)
+            if c_idx == 0:
+                mb.add_stereo(chopin_bus, chopin_stab, b0, gain=0.65 * energy)
             for m in saw_chords[c_idx]:
                 saw_notes.append((t_bar, BAR * 0.92, m, vel))
             for k in (1, 3, 5, 7):
@@ -247,18 +240,16 @@ def main():
                 lead_notes.append((t_bar + st_idx * STEP, d_steps * STEP, m_note, vel))
 
         elif bar < 40:
-            # Breakdown (32-39): Dreamy Musopen Chopin Waltz + Vital Crystal Pluck + Prank Call Skit!
-            mb.add_stereo(chopin_bus, chopin_chops[c_idx], b0, gain=1.05)
+            # Breakdown: Lush Vital Supersaw + Crystal Pluck + Prank Call Skit + clean downbeat stab
+            mb.add_stereo(chopin_bus, chopin_stab, b0, gain=0.70)
             for m in saw_chords[c_idx]:
-                saw_notes.append((t_bar, BAR * 0.94, m, 76))
+                saw_notes.append((t_bar, BAR * 0.94, m, 80))
             for k in range(8):
                 pluck_notes.append((t_bar + k * 2 * STEP, STEP * 1.4, pluck_arps[c_idx][k], 94))
 
         elif bar < 44:
-            # Build 2 (40-43): Rising snare roll + "WHERE-WHERE-WHERE ARE YOU?!"
             b_idx = bar - 40
             is_last = bar == 43
-            mb.add_stereo(chopin_bus, chopin_chops[c_idx], b0, gain=0.75)
             for m in saw_chords[c_idx]:
                 saw_notes.append((t_bar, BAR * (0.15 if is_last else 0.92), m, 104))
             div = 4 if b_idx == 0 else (8 if b_idx == 1 else (16 if b_idx == 2 else 32))
@@ -273,9 +264,9 @@ def main():
                 mb.add_stereo(fx_bus, (wn * (t_r ** 2.0) * 0.30).astype(np.float32), b0, gain=0.90)
 
         else:
-            # Outro (60-63): Chopin Waltz + Vital Pluck fade-out
+            # Outro: Vital Pluck + single piano stabs fading out cleanly
             fade_o = max(0.20, 1.0 - ((bar - 60) / 4.0))
-            mb.add_stereo(chopin_bus, chopin_chops[c_idx], b0, gain=0.95 * fade_o)
+            mb.add_stereo(chopin_bus, chopin_stab, b0, gain=0.65 * fade_o)
             for k in (0, 2, 4, 6):
                 pluck_notes.append((t_bar + k * 2 * STEP, STEP * 1.4, pluck_arps[c_idx][k], int(88 * fade_o)))
 
