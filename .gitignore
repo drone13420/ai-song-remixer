@@ -8,6 +8,7 @@ env/
 *.egg-info/
 dist/
 build/
+node_modules/
 
 # Large audio, stems, and rendered outputs
 *.wav
