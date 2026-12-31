@@ -301,34 +301,43 @@ def main():
         t_a = step_time(bar, 0)
         add_stereo(lead_vox, sig_a, t_a, gain=1.08 if is_hook else 1.02, pan=0.0)
 
-        # Part B: swung pickup at step 9 (~Beat 2.35), lands rhyme right on Beat 4 snare!
-        dur_b = (1.50 if (is_hook and crew_txt) else 1.78) * BEAT
-        sig_b = get_cached("B", pb_t, dur_b, "am_onyx", 1.24, -0.4, -9.4, idx * 4 + 1)
-        t_b = step_time(bar, 9)
-        add_stereo(lead_vox, sig_b, t_b, gain=1.10 if is_hook else 1.04, pan=0.0)
+        # Part B: swung pickup at step 8/9; tighten on crew-shout bars so call-and-response never collides!
+        dur_b = (1.28 if (is_hook and crew_txt) else (1.42 if crew_txt else 1.78)) * BEAT
+        sig_b = get_cached("B", pb_t, dur_b, "am_onyx", 1.26, -0.4, -9.4, idx * 4 + 1)
+        t_b = step_time(bar, 8) if crew_txt else step_time(bar, 9)
+        add_stereo(lead_vox, sig_b, t_b, gain=1.08 if is_hook else 1.02, pan=0.0)
 
         # Wide Hook double-ups
         if is_hook:
-            add_stereo(lead_vox, sig_a, t_a + 0.015, gain=0.40, pan=-0.38)
-            add_stereo(lead_vox, sig_a, t_a + 0.021, gain=0.40, pan=+0.38)
-            add_stereo(lead_vox, sig_b, t_b + 0.015, gain=0.42, pan=-0.40)
-            add_stereo(lead_vox, sig_b, t_b + 0.022, gain=0.42, pan=+0.40)
+            add_stereo(lead_vox, sig_a, t_a + 0.015, gain=0.38, pan=-0.38)
+            add_stereo(lead_vox, sig_a, t_a + 0.021, gain=0.38, pan=+0.38)
+            add_stereo(lead_vox, sig_b, t_b + 0.015, gain=0.40, pan=-0.40)
+            add_stereo(lead_vox, sig_b, t_b + 0.022, gain=0.40, pan=+0.40)
 
         # Classic 90s East Coast End-Rhyme Punch-In ("Double-Up" right on Beat 4!)
         if punch_w and not is_hook:
-            sig_p = get_cached("P", punch_w, 0.72 * BEAT, "am_fenrir", 1.26, -0.6, -10.8, idx * 4 + 2)
-            # Align punch-in end with Part B end (right over the rhyming word on Beat 4!)
-            t_p = max(t_b, t_b + len(sig_b) / SR - len(sig_p) / SR - 0.02)
-            add_stereo(punch_vox, sig_p, t_p, gain=0.58, pan=-0.26)
-            add_stereo(punch_vox, sig_p, t_p + 0.014, gain=0.58, pan=+0.26)
+            sig_p = get_cached("P", punch_w, 0.72 * BEAT, "am_fenrir", 1.26, -0.6, -10.2, idx * 4 + 2)
+            t_p = max(t_b, t_b + len(sig_b) / SR - len(sig_p) / SR - 0.015)
+            add_stereo(punch_vox, sig_p, t_p, gain=0.72, pan=-0.28)
+            add_stereo(punch_vox, sig_p, t_p + 0.014, gain=0.72, pan=+0.28)
 
-        # Call-and-Response Crew Shouts (am_fenrir L + am_adam R!)
+        # Call-and-Response Crew Shouts (am_fenrir L + am_adam R) landing cleanly in the open Beat-4 gap!
         if crew_txt:
-            t_crew = step_time(bar, 14) if not is_hook else step_time(bar, 13)
-            c1 = get_cached("C1", crew_txt, 0.95 * BEAT, "am_fenrir", 1.22, -0.8, -10.4, 1000 + idx * 2)
-            c2 = get_cached("C2", crew_txt, 0.95 * BEAT, "am_adam",   1.24, +0.8, -10.4, 1000 + idx * 2 + 1)
-            add_stereo(crew_vox, c1, t_crew, gain=0.72, pan=-0.46)
-            add_stereo(crew_vox, c2, t_crew + 0.016, gain=0.72, pan=+0.46)
+            t_crew = max(t_b + len(sig_b) / SR - 0.04, step_time(bar, 13))
+            c1 = get_cached("C1", crew_txt, 0.98 * BEAT, "am_fenrir", 1.20, -0.6, -9.4, 1000 + idx * 2)
+            c2 = get_cached("C2", crew_txt, 0.98 * BEAT, "am_adam",   1.22, +0.6, -9.4, 1000 + idx * 2 + 1)
+            add_stereo(crew_vox, c1, t_crew, gain=1.05, pan=-0.42)
+            add_stereo(crew_vox, c2, t_crew + 0.016, gain=1.05, pan=+0.42)
+
+    def norm_active_rms(sig: np.ndarray, target_db: float) -> np.ndarray:
+        """Normalize perceived loudness over active (non-silent) vocal frames only."""
+        mono = sig.mean(axis=1) if sig.ndim == 2 else sig
+        mask = np.abs(mono) > 0.008
+        if not np.any(mask):
+            return sig
+        cur = float(np.sqrt(np.mean(mono[mask] ** 2) + 1e-12))
+        gain = (10.0 ** (target_db / 20.0)) / cur
+        return (sig * gain).astype(np.float32)
 
     # Raw, punchy 90s East Coast analog console vocal chain (chest warmth + SM7B bite + tube grit)
     lead_fx = pb.Pedalboard([
@@ -337,7 +346,7 @@ def main():
         pb.PeakFilter(cutoff_frequency_hz=3200.0, gain_db=3.2, q=1.1),
         pb.Distortion(drive_db=5.5),
         pb.Compressor(threshold_db=-18.0, ratio=5.0, attack_ms=2.5, release_ms=48.0),
-    ])((lead_vox + punch_vox * 0.72).T, SR).T.astype(np.float32)
+    ])((lead_vox + punch_vox * 0.85).T, SR).T.astype(np.float32)
 
     lead_wet = _run_vst3(
         "/usr/lib/vst3/DragonflyPlateReverb.vst3",
@@ -345,19 +354,23 @@ def main():
         SR,
         {"dry_level": 94.0, "early_level": 7.0, "late_level": 8.0, "decay_s": 0.65, "low_cut_hz": 200.0, "high_cut_hz": 5000.0},
     )
+    lead_wet = norm_active_rms(np.nan_to_num(lead_wet), -9.5)
 
+    # Upfront, punchy Crew Shout chain (active-RMS matched within 0.7 dB of lead so it NEVER gets buried!)
     crew_fx = pb.Pedalboard([
-        pb.HighpassFilter(cutoff_frequency_hz=240.0),
-        pb.PeakFilter(cutoff_frequency_hz=2600.0, gain_db=2.8, q=1.0),
-        pb.Distortion(drive_db=6.0),
+        pb.HighpassFilter(cutoff_frequency_hz=180.0),
+        pb.PeakFilter(cutoff_frequency_hz=2850.0, gain_db=3.6, q=1.0),
+        pb.Distortion(drive_db=5.5),
+        pb.Compressor(threshold_db=-18.0, ratio=4.5, attack_ms=2.5, release_ms=50.0),
     ])(crew_vox.T, SR).T.astype(np.float32)
     crew_wet = _run_vst3(
         "/usr/lib/vst3/ZamDelay.vst3",
         crew_fx,
         SR,
-        {"time_ms": float(BEAT * 0.5 * 1000.0), "feedback": 0.24, "dry_wet": 0.22},
+        {"time_ms": float(BEAT * 0.5 * 1000.0), "feedback": 0.22, "dry_wet": 0.18},
     )
-    vox_bus = mb.norm_rms(np.nan_to_num(lead_wet + crew_wet * 0.65), -9.4)
+    crew_wet = norm_active_rms(np.nan_to_num(crew_wet), -10.0)
+    vox_bus = mb.norm_rms(np.nan_to_num(lead_wet + crew_wet), -9.2)
 
     # 2. Chopped Jazz-Soul Rhodes, Warm Horn Stabs & Walking Upright Bass (FluidSynth!)
     print("2/5 Rendering FluidSynth Jazz-Soul Rhodes, Brass/Sax horn stabs, & Upright Bass...")
@@ -529,8 +542,8 @@ def main():
     mastered = np.nan_to_num(mastered, nan=0.0, posinf=0.0, neginf=0.0)
     mastered = np.clip(mastered, -0.99, 0.99).astype(np.float32)
 
-    out_wav = os.path.join(SAMP_DIR, "got_to_have_ram_boombap_v2_90bpm.wav")
-    out_mp3 = os.path.join(ART_DIR, "got_to_have_ram_boombap_v2_90bpm.mp3")
+    out_wav = os.path.join(SAMP_DIR, "got_to_have_ram_boombap_v3_90bpm.wav")
+    out_mp3 = os.path.join(ART_DIR, "got_to_have_ram_boombap_v3_90bpm.mp3")
     sf.write(out_wav, mastered, SR, subtype="PCM_16")
     os.system(f'ffmpeg -y -i "{out_wav}" -b:a 320k "{out_mp3}" -loglevel error')
 
