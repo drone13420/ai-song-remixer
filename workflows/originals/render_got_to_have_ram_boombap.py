@@ -94,17 +94,21 @@ def sp1200_crunch(sig: np.ndarray, bits: int = 12) -> np.ndarray:
     return (0.68 * sig + 0.32 * q).astype(np.float32)
 
 
-def synth_rap_line(kokoro: Kokoro, tmp_dir: str, idx: int, text: str, target_dur: float, voice: str = "am_adam", speed: float = 1.15, pitch_st: float = 0.0, target_db: float = -10.0) -> np.ndarray:
-    """Generate a single bar of 90s boom-bap rap with Kokoro and lock duration via Rubberband R3."""
+def synth_rap_line(kokoro: Kokoro, tmp_dir: str, idx: int, text: str, max_dur: float, voice: str = "am_onyx", speed: float = 1.12, pitch_st: float = 0.0, target_db: float = -10.0) -> np.ndarray:
+    """Generate a crisp rap phrase with Kokoro and fit strictly inside max_dur via Rubberband R3 (ZERO overlap!)."""
     wav, sr_k = kokoro.create(text, voice=voice, speed=speed, lang="en-us")
     wav44 = resample_poly(wav.astype(np.float32), SR, sr_k).astype(np.float32)
 
     nz = np.where(np.abs(wav44) > 0.012)[0]
     if len(nz) > 200:
-        wav44 = wav44[max(0, nz[0] - 350) : min(len(wav44), nz[-1] + 850)]
+        wav44 = wav44[max(0, nz[0] - 300) : min(len(wav44), nz[-1] + 650)]
 
     cur_dur = len(wav44) / SR
-    stretch = float(np.clip(target_dur / max(0.22, cur_dur), 0.78, 1.24))
+    # Only compress if longer than max_dur; gentle natural stretch if shorter (never exceed max_dur!)
+    if cur_dur > max_dur:
+        stretch = max(0.68, max_dur / cur_dur)
+    else:
+        stretch = min(1.08, max_dur / max(0.20, cur_dur))
 
     p_in = os.path.join(tmp_dir, f"bb_{idx}_in.wav")
     p_out = os.path.join(tmp_dir, f"bb_{idx}_out.wav")
@@ -115,6 +119,10 @@ def synth_rap_line(kokoro: Kokoro, tmp_dir: str, idx: int, text: str, target_dur
     y, _ = sf.read(p_out, dtype="float32")
     if y.ndim > 1:
         y = y.mean(axis=1)
+    # Hard safety cap so it can NEVER spill past max_dur into the next slot
+    max_len = int(round(max_dur * SR))
+    if len(y) > max_len:
+        y = y[:max_len]
     f_in = min(len(y) // 8, int(0.010 * SR))
     f_out = min(len(y) // 6, int(0.032 * SR))
     if f_in > 0:
@@ -296,38 +304,47 @@ def main():
         return cache_lines[k]
 
     for idx, (bar, pa, pb_t, punch_w, is_hook, crew_txt) in enumerate(bars_data):
-        # Part A: lands on Beat 1.0 (step 0), fits tightly into 1.65 beats so it punches Beat 2 snare!
-        sig_a = get_cached("A", pa, 1.62 * BEAT, "am_onyx", 1.24, -0.4, -9.6, idx * 4)
-        t_a = step_time(bar, 0)
-        add_stereo(lead_vox, sig_a, t_a, gain=1.08 if is_hook else 1.02, pan=0.0)
-
-        # Part B: swung pickup at step 8/9; tighten on crew-shout bars so call-and-response never collides!
-        dur_b = (1.28 if (is_hook and crew_txt) else (1.42 if crew_txt else 1.78)) * BEAT
-        sig_b = get_cached("B", pb_t, dur_b, "am_onyx", 1.26, -0.4, -9.4, idx * 4 + 1)
-        t_b = step_time(bar, 8) if crew_txt else step_time(bar, 9)
-        add_stereo(lead_vox, sig_b, t_b, gain=1.08 if is_hook else 1.02, pan=0.0)
-
-        # Wide Hook double-ups
-        if is_hook:
-            add_stereo(lead_vox, sig_a, t_a + 0.015, gain=0.38, pan=-0.38)
-            add_stereo(lead_vox, sig_a, t_a + 0.021, gain=0.38, pan=+0.38)
-            add_stereo(lead_vox, sig_b, t_b + 0.015, gain=0.40, pan=-0.40)
-            add_stereo(lead_vox, sig_b, t_b + 0.022, gain=0.40, pan=+0.40)
-
-        # Classic 90s East Coast End-Rhyme Punch-In ("Double-Up" right on Beat 4!)
-        if punch_w and not is_hook:
-            sig_p = get_cached("P", punch_w, 0.72 * BEAT, "am_fenrir", 1.26, -0.6, -10.2, idx * 4 + 2)
-            t_p = max(t_b, t_b + len(sig_b) / SR - len(sig_p) / SR - 0.015)
-            add_stereo(punch_vox, sig_p, t_p, gain=0.72, pan=-0.28)
-            add_stereo(punch_vox, sig_p, t_p + 0.014, gain=0.72, pan=+0.28)
-
-        # Call-and-Response Crew Shouts (am_fenrir L + am_adam R) landing cleanly in the open Beat-4 gap!
+        bt = bar * BAR
         if crew_txt:
-            t_crew = max(t_b + len(sig_b) / SR - 0.04, step_time(bar, 13))
-            c1 = get_cached("C1", crew_txt, 0.98 * BEAT, "am_fenrir", 1.20, -0.6, -9.4, 1000 + idx * 2)
-            c2 = get_cached("C2", crew_txt, 0.98 * BEAT, "am_adam",   1.22, +0.6, -9.4, 1000 + idx * 2 + 1)
-            add_stereo(crew_vox, c1, t_crew, gain=1.05, pan=-0.42)
-            add_stereo(crew_vox, c2, t_crew + 0.016, gain=1.05, pan=+0.42)
+            # 3-slot non-overlapping bar (total 2.58s inside 2.667s bar -> 87ms clean breath!)
+            # Slot A: 0.00 -> 0.84s | Slot B: 0.88 -> 1.76s | Slot Crew: 1.80 -> 2.58s
+            sig_a = get_cached("A", pa,   0.82, "am_onyx", 1.15, -0.3, -9.4, idx * 4)
+            sig_b = get_cached("B", pb_t, 0.86, "am_onyx", 1.15, -0.3, -9.4, idx * 4 + 1)
+            t_a = bt + 0.00
+            t_b = bt + 0.88
+            t_c = bt + 1.80
+            add_stereo(lead_vox, sig_a, t_a, gain=1.06 if is_hook else 1.02, pan=0.0)
+            add_stereo(lead_vox, sig_b, t_b, gain=1.08 if is_hook else 1.04, pan=0.0)
+
+            c1 = get_cached("C1", crew_txt, 0.76, "am_fenrir", 1.15, -0.5, -9.4, 1000 + idx * 2)
+            c2 = get_cached("C2", crew_txt, 0.76, "am_adam",   1.16, +0.5, -9.4, 1000 + idx * 2 + 1)
+            add_stereo(crew_vox, c1, t_c, gain=1.00, pan=-0.38)
+            add_stereo(crew_vox, c2, t_c + 0.012, gain=1.00, pan=+0.38)
+        else:
+            # 2-slot non-overlapping bar (total 2.50s inside 2.667s bar -> 167ms clean breath!)
+            # Slot A: 0.00 -> 1.14s | Slot B: 1.22 -> 2.50s
+            sig_a = get_cached("A", pa,   1.12, "am_onyx", 1.12, -0.3, -9.4, idx * 4)
+            sig_b = get_cached("B", pb_t, 1.26, "am_onyx", 1.12, -0.3, -9.4, idx * 4 + 1)
+            t_a = bt + 0.00
+            t_b = bt + 1.22
+            add_stereo(lead_vox, sig_a, t_a, gain=1.06 if is_hook else 1.02, pan=0.0)
+            add_stereo(lead_vox, sig_b, t_b, gain=1.08 if is_hook else 1.04, pan=0.0)
+
+            # Same-voice Beat-4 end-rhyme stereo double-up (zero consonant smearing!)
+            if punch_w and not is_hook and len(sig_b) > int(0.45 * SR):
+                tail = sig_b[-int(0.45 * SR) :].copy()
+                f = int(0.025 * SR)
+                tail[:f] *= np.linspace(0.0, 1.0, f, dtype=np.float32)
+                t_tail = t_b + (len(sig_b) - len(tail)) / SR
+                add_stereo(punch_vox, tail, t_tail + 0.012, gain=0.42, pan=-0.34)
+                add_stereo(punch_vox, tail, t_tail + 0.018, gain=0.42, pan=+0.34)
+
+        # Clean, tight Hook stereo width (same voice, subtle ±13ms Haas — crystal-clear consonants!)
+        if is_hook:
+            add_stereo(lead_vox, sig_a, t_a + 0.013, gain=0.30, pan=-0.36)
+            add_stereo(lead_vox, sig_a, t_a + 0.019, gain=0.30, pan=+0.36)
+            add_stereo(lead_vox, sig_b, t_b + 0.013, gain=0.32, pan=-0.38)
+            add_stereo(lead_vox, sig_b, t_b + 0.019, gain=0.32, pan=+0.38)
 
     def norm_active_rms(sig: np.ndarray, target_db: float) -> np.ndarray:
         """Normalize perceived loudness over active (non-silent) vocal frames only."""
@@ -339,38 +356,44 @@ def main():
         gain = (10.0 ** (target_db / 20.0)) / cur
         return (sig * gain).astype(np.float32)
 
-    # Raw, punchy 90s East Coast analog console vocal chain (chest warmth + SM7B bite + tube grit)
+    # Clean, crisp, upfront 90s studio mic chain (gentle warmth, ZERO consonant-smearing fuzz!)
     lead_fx = pb.Pedalboard([
         pb.HighpassFilter(cutoff_frequency_hz=100.0),
-        pb.PeakFilter(cutoff_frequency_hz=185.0, gain_db=2.2, q=0.9),
-        pb.PeakFilter(cutoff_frequency_hz=3200.0, gain_db=3.2, q=1.1),
-        pb.Distortion(drive_db=5.5),
-        pb.Compressor(threshold_db=-18.0, ratio=5.0, attack_ms=2.5, release_ms=48.0),
-    ])((lead_vox + punch_vox * 0.85).T, SR).T.astype(np.float32)
+        pb.PeakFilter(cutoff_frequency_hz=190.0, gain_db=1.8, q=0.9),
+        pb.PeakFilter(cutoff_frequency_hz=3200.0, gain_db=3.4, q=1.1),
+        pb.Distortion(drive_db=1.8),
+        pb.Compressor(threshold_db=-17.0, ratio=4.0, attack_ms=3.0, release_ms=55.0),
+    ])((lead_vox + punch_vox).T, SR).T.astype(np.float32)
 
     lead_wet = _run_vst3(
         "/usr/lib/vst3/DragonflyPlateReverb.vst3",
         lead_fx,
         SR,
-        {"dry_level": 94.0, "early_level": 7.0, "late_level": 8.0, "decay_s": 0.65, "low_cut_hz": 200.0, "high_cut_hz": 5000.0},
+        {"dry_level": 95.0, "early_level": 6.0, "late_level": 7.0, "decay_s": 0.60, "low_cut_hz": 200.0, "high_cut_hz": 5200.0},
     )
-    lead_wet = norm_active_rms(np.nan_to_num(lead_wet), -9.5)
+    lead_wet = norm_active_rms(np.nan_to_num(lead_wet), -9.2)
 
-    # Upfront, punchy Crew Shout chain (active-RMS matched within 0.7 dB of lead so it NEVER gets buried!)
+    # Crisp, upfront Crew Shout chain (active-RMS matched right beside lead!)
     crew_fx = pb.Pedalboard([
-        pb.HighpassFilter(cutoff_frequency_hz=180.0),
-        pb.PeakFilter(cutoff_frequency_hz=2850.0, gain_db=3.6, q=1.0),
-        pb.Distortion(drive_db=5.5),
-        pb.Compressor(threshold_db=-18.0, ratio=4.5, attack_ms=2.5, release_ms=50.0),
+        pb.HighpassFilter(cutoff_frequency_hz=160.0),
+        pb.PeakFilter(cutoff_frequency_hz=2900.0, gain_db=3.5, q=1.0),
+        pb.Distortion(drive_db=2.2),
+        pb.Compressor(threshold_db=-17.0, ratio=4.0, attack_ms=3.0, release_ms=55.0),
     ])(crew_vox.T, SR).T.astype(np.float32)
     crew_wet = _run_vst3(
         "/usr/lib/vst3/ZamDelay.vst3",
         crew_fx,
         SR,
-        {"time_ms": float(BEAT * 0.5 * 1000.0), "feedback": 0.22, "dry_wet": 0.18},
+        {"time_ms": float(BEAT * 0.5 * 1000.0), "feedback": 0.16, "dry_wet": 0.14},
     )
-    crew_wet = norm_active_rms(np.nan_to_num(crew_wet), -10.0)
-    vox_bus = mb.norm_rms(np.nan_to_num(lead_wet + crew_wet), -9.2)
+    crew_wet = norm_active_rms(np.nan_to_num(crew_wet), -9.6)
+    vox_bus = mb.norm_rms(np.nan_to_num(lead_wet + crew_wet), -9.0)
+
+    # Save isolated vocals for direct auditioning!
+    vox_iso_wav = os.path.join(SAMP_DIR, "got_to_have_ram_boombap_v4_vocals_only.wav")
+    vox_iso_mp3 = os.path.join(ART_DIR, "got_to_have_ram_boombap_v4_vocals_only.mp3")
+    sf.write(vox_iso_wav, np.clip(vox_bus, -0.99, 0.99), SR, subtype="PCM_16")
+    os.system(f'ffmpeg -y -i "{vox_iso_wav}" -b:a 192k "{vox_iso_mp3}" -loglevel error')
 
     # 2. Chopped Jazz-Soul Rhodes, Warm Horn Stabs & Walking Upright Bass (FluidSynth!)
     print("2/5 Rendering FluidSynth Jazz-Soul Rhodes, Brass/Sax horn stabs, & Upright Bass...")
@@ -542,8 +565,8 @@ def main():
     mastered = np.nan_to_num(mastered, nan=0.0, posinf=0.0, neginf=0.0)
     mastered = np.clip(mastered, -0.99, 0.99).astype(np.float32)
 
-    out_wav = os.path.join(SAMP_DIR, "got_to_have_ram_boombap_v3_90bpm.wav")
-    out_mp3 = os.path.join(ART_DIR, "got_to_have_ram_boombap_v3_90bpm.mp3")
+    out_wav = os.path.join(SAMP_DIR, "got_to_have_ram_boombap_v4_90bpm.wav")
+    out_mp3 = os.path.join(ART_DIR, "got_to_have_ram_boombap_v4_90bpm.mp3")
     sf.write(out_wav, mastered, SR, subtype="PCM_16")
     os.system(f'ffmpeg -y -i "{out_wav}" -b:a 320k "{out_mp3}" -loglevel error')
 
