@@ -33,6 +33,7 @@ if REPO_SRC not in sys.path:
 
 from ai_song_remixer.mastering import _run_vst3, process_hall_fx_vst3
 from ai_song_remixer.stem_dissector import dissect_stems, compare_stem_dissections
+from ai_song_remixer.vocal_qa import verify_vocal_transcript, format_qa_summary
 
 OUT_DIR = os.environ.get("AI_REMIXER_OUT_DIR", os.path.join(REPO_ROOT, "output"))
 STEM_DIR = os.path.join(OUT_DIR, "scratch", "postpunk_v2_stems")
@@ -132,40 +133,43 @@ def main():
     assert vsr == SR
     vox_mono = vox_src.mean(axis=1) if vox_src.ndim > 1 else vox_src
 
-    # 2. Beat-locked Cold War English vocal arrangement (bar_pos, src_start, src_end, pitch_st, gain)
+    # 2. Beat-locked Cold War English vocal arrangement (bar_pos, src_start, src_end, pitch_st, gain, expected_text)
     #    Every start/end includes safe 70-120ms padding from word-level faster-whisper timestamps!
     cues = [
         # Intro (Bars 0-8)
-        (1.5,   0.10,   4.78, -1.0, 0.95),  # "in minutes by enemy missiles, in hours by enemy aircraft,"
-        (5.75, 161.24, 163.06, -1.0, 1.05), # "These are the facts."
+        (1.5,   0.10,   4.78, -1.0, 0.95, "in minutes by enemy missiles in hours by enemy aircraft"),
+        (5.75, 161.24, 163.06, -1.0, 1.05, "These are the facts"),
         # Verse 1 (Bars 8-24)
-        (8.5,  54.14,  59.56, -1.0, 1.00),  # "To avoid surprise disaster, some of our aircraft must always be in the sky"
-        (12.5, 59.42,  62.90, -1.0, 1.00),  # "or on the alert, carrying nuclear weapons."
-        (16.0, 65.92,  68.26, -1.0, 1.00),  # "These weapons are always unarmed."
-        (19.5, 100.74, 103.90, -1.0, 1.00), # "But we want to know the facts about one question."
+        (8.5,  54.14,  59.56, -1.0, 1.00, "To avoid surprise disaster some of our aircraft must always be in the sky"),
+        (12.5, 59.42,  62.90, -1.0, 1.00, "or on the alert carrying nuclear weapons"),
+        (16.0, 65.92,  68.26, -1.0, 1.00, "These weapons are always unarmed"),
+        (19.5, 100.74, 103.90, -1.0, 1.00, "But we want to know the facts about one question"),
         # Chorus 1 (Bars 24-40)
-        (24.25, 108.04, 114.36, -1.0, 1.08), # "Do we live in danger of nuclear explosion and radioactive fallout if one of these airplanes should crash?"
-        (29.5,  151.24, 154.96, -1.0, 1.06), # "But airplanes, just like it, have crashed and burned."
-        (33.5,  155.88, 160.38, -1.0, 1.08), # "There was no nuclear explosion, no radioactive fallout."
-        (37.5,  161.24, 163.06, -1.0, 1.12), # "These are the facts."
+        (24.25, 108.04, 114.36, -1.0, 1.08, "Do we live in danger of nuclear explosion and radioactive fallout if one of these airplanes should crash"),
+        (29.5,  151.24, 154.96, -1.0, 1.06, "But airplanes just like it have crashed and burned"),
+        (33.5,  155.88, 160.38, -1.0, 1.08, "There was no nuclear explosion no radioactive fallout"),
+        (37.5,  161.24, 163.06, -1.0, 1.12, "These are the facts"),
         # Bridge (Bars 40-48) — bleak concrete spaciousness
-        (41.0,   7.78,  15.10, -1.2, 1.02),  # "our cities, our farms, our factories."
+        (41.0,   7.78,  15.10, -1.2, 1.02, "our cities our farms our factories"),
         # Final Chorus (Bars 48-60)
-        (48.25, 172.54, 176.04, -1.0, 1.10), # "But nuclear weapons have been dropped inadvertently."
-        (51.75, 176.92, 181.14, -1.0, 1.10), # "There was no nuclear explosion, no radioactive fallout."
-        (55.5,  181.74, 183.12, -1.0, 1.15), # "These are the facts."
-        (57.5,  161.24, 163.06, -2.0, 0.92), # "These are the facts." (darker -2 st haunting refrain)
+        (48.25, 172.54, 176.04, -1.0, 1.10, "But nuclear weapons have been dropped inadvertently"),
+        (51.75, 176.92, 181.14, -1.0, 1.10, "There was no nuclear explosion no radioactive fallout"),
+        (55.5,  181.74, 183.12, -1.0, 1.15, "These are the facts"),
+        (57.5,  161.24, 163.06, -2.0, 0.92, "These are the facts"),
         # Outro (Bars 60-64)
-        (60.5,  65.92,  68.26, -1.5, 0.85),  # "These weapons are always unarmed."
+        (60.5,  65.92,  68.26, -1.5, 0.85, "These weapons are always unarmed"),
     ]
 
     vox_dry = np.zeros(TOTAL_LEN, dtype=np.float32)
-    for bar_pos, s0, s1, pst, g in cues:
+    qa_cues = []
+    for bar_pos, s0, s1, pst, g, expected_text in cues:
         seg = slice_phrase(vox_mono, s0, s1, semitones=pst)
-        i0 = int(round(bar_pos * BAR * SR))
+        t_start = bar_pos * BAR
+        i0 = int(round(t_start * SR))
         i1 = min(TOTAL_LEN, i0 + len(seg))
         if i1 > i0:
             vox_dry[i0:i1] += seg[: i1 - i0] * g
+            qa_cues.append((t_start, i1 / SR, expected_text))
 
     # 3. Soviet Post-Punk Broadcast Vocal FX Chain (DeepFilterNet3-clean + NoiseGate -> Mid/Up-Mid -> Wide Dark Hall!)
     vox_eq = pb.Pedalboard([
@@ -277,6 +281,12 @@ def main():
         print("\n=== VOCALS DELTA vs SUDNO / TANCEVAT ===")
         print("  vs Sudno:   ", compare_stem_dissections(refs["sudno_45s"], v3_report).get("vocals"))
         print("  vs Tancevat:", compare_stem_dissections(refs["tancevat_45s"], v3_report).get("vocals"))
+
+    # 7. Whisper Vocal Intelligibility & Word-Verification QA
+    qa_report = verify_vocal_transcript(stem_files["vocals"], cues=qa_cues, model_size="base.en")
+    with open(os.path.join(OUT_DIR, "panelka_v3_whisper_qa.json"), "w") as f:
+        json.dump(qa_report, f, indent=2)
+    print("\n" + format_qa_summary(qa_report))
 
     print(f"\nDONE in {time.time() - t0:.1f}s -> {out_mp3}")
 
