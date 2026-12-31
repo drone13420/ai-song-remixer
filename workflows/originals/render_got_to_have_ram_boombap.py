@@ -23,7 +23,9 @@ import sys
 import tempfile
 import time
 import numpy as np
+import onnxruntime as ort
 import pedalboard as pb
+import pyworld
 import soundfile as sf
 from kokoro_onnx import Kokoro
 from scipy.signal import butter, resample_poly, sosfilt, sosfiltfilt
@@ -49,6 +51,7 @@ os.makedirs(SAMP_DIR, exist_ok=True)
 
 KOKORO_ONNX = os.path.join(ART_DIR, "scratch", "kokoro-test", "kokoro-v1.0.onnx")
 KOKORO_VOICES = os.path.join(ART_DIR, "scratch", "kokoro-test", "voices-v1.0.bin")
+RVC_DIR = os.path.join(ART_DIR, "scratch", "rvc-test")
 
 SR = 44100
 BPM = 90.0
@@ -61,6 +64,70 @@ TOTAL_DUR = N_BARS * BAR    # 128.00 s
 TOTAL_LEN = int(round(TOTAL_DUR * SR))
 
 rng = np.random.default_rng(1991)
+
+
+class RvcConverter:
+    """CPU ONNX ContentVec-768 + Harvest F0 + RVC v2 voice converter for realistic MC vocals."""
+
+    def __init__(self, model_name: str = "woman_2.onnx", f0_up_key: float = 6.0):
+        self.vec_sess = ort.InferenceSession(os.path.join(RVC_DIR, "vec-768-layer-12.onnx"), providers=["CPUExecutionProvider"])
+        self.rvc_sess = ort.InferenceSession(os.path.join(RVC_DIR, model_name), providers=["CPUExecutionProvider"])
+        self.f0_up_key = f0_up_key
+
+    @staticmethod
+    def _f0_to_coarse(f0: np.ndarray, f0_min: float = 50.0, f0_max: float = 1100.0) -> np.ndarray:
+        f0_mel_min = 1127.0 * np.log(1.0 + f0_min / 700.0)
+        f0_mel_max = 1127.0 * np.log(1.0 + f0_max / 700.0)
+        f0_mel = 1127.0 * np.log(1.0 + f0 / 700.0)
+        f0_mel[f0_mel > 0] = (f0_mel[f0_mel > 0] - f0_mel_min) * 254.0 / (f0_mel_max - f0_mel_min) + 1.0
+        f0_mel[f0_mel <= 1.0] = 1.0
+        f0_mel[f0_mel > 255.0] = 255.0
+        coarse = np.rint(f0_mel).astype(np.int64)
+        coarse[f0 <= 0.0] = 0
+        return coarse
+
+    def convert(self, wav_44k: np.ndarray, seed: int = 42) -> np.ndarray:
+        # Pad 80ms silence on both ends so ContentVec/Harvest edge frames stay clean
+        pad = int(0.08 * SR)
+        padded = np.pad(wav_44k.astype(np.float64), (pad, pad))
+        wav_16k = resample_poly(padded, 16000, SR).astype(np.float32)
+
+        feats = self.vec_sess.run(None, {"source": wav_16k[None, None, :]})[0]
+        phone = np.repeat(feats, 2, axis=1).astype(np.float32)
+        T = phone.shape[1]
+
+        f0, t_axis = pyworld.dio(wav_16k.astype(np.float64), fs=16000, f0_floor=55.0, f0_ceil=800.0, frame_period=10.0)
+        f0 = pyworld.stonemask(wav_16k.astype(np.float64), f0, t_axis, 16000)
+        if len(f0) < T:
+            f0 = np.pad(f0, (0, T - len(f0)), mode="edge")
+        else:
+            f0 = f0[:T]
+
+        f0_shifted = f0 * (2.0 ** (self.f0_up_key / 12.0))
+        pitch = self._f0_to_coarse(f0_shifted)[None, :]
+        pitchf = f0_shifted.astype(np.float32)[None, :]
+
+        r_local = np.random.default_rng(seed)
+        rnd = r_local.standard_normal((1, 192, T)).astype(np.float32)
+        out = self.rvc_sess.run(
+            None,
+            {
+                "phone": phone,
+                "phone_lengths": np.array([T], dtype=np.int64),
+                "pitch": pitch,
+                "pitchf": pitchf,
+                "ds": np.array([0], dtype=np.int64),
+                "rnd": rnd,
+            },
+        )[0]
+        wav_rvc = out.squeeze().astype(np.float32)
+        hop_out = int(round(len(wav_rvc) / T))
+        sr_rvc = hop_out * 100
+        y = resample_poly(wav_rvc.astype(np.float64), SR, sr_rvc).astype(np.float32)
+        # Strip the 80ms padding & match exact input length
+        if len(y) > 2 * pad:
+            y = y[pad : pad + len(wav_44k)]
+        return np.nan_to_num(y, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
 
 
 def step_time(bar: int, st: int) -> float:
@@ -94,8 +161,19 @@ def sp1200_crunch(sig: np.ndarray, bits: int = 12) -> np.ndarray:
     return (0.68 * sig + 0.32 * q).astype(np.float32)
 
 
-def synth_rap_line(kokoro: Kokoro, tmp_dir: str, idx: int, text: str, max_dur: float, voice: str = "am_onyx", speed: float = 1.12, pitch_st: float = 0.0, target_db: float = -10.0) -> np.ndarray:
-    """Generate a crisp rap phrase with Kokoro and fit strictly inside max_dur via Rubberband R3 (ZERO overlap!)."""
+def synth_rap_line(
+    kokoro: Kokoro,
+    tmp_dir: str,
+    idx: int,
+    text: str,
+    max_dur: float,
+    voice: str = "am_onyx",
+    speed: float = 1.12,
+    pitch_st: float = 0.0,
+    target_db: float = -10.0,
+    rvc: RvcConverter | None = None,
+) -> np.ndarray:
+    """Generate a crisp rap phrase with Kokoro, optionally convert via RVC v2, and fit strictly inside max_dur."""
     wav, sr_k = kokoro.create(text, voice=voice, speed=speed, lang="en-us")
     wav44 = resample_poly(wav.astype(np.float32), SR, sr_k).astype(np.float32)
 
@@ -103,8 +181,11 @@ def synth_rap_line(kokoro: Kokoro, tmp_dir: str, idx: int, text: str, max_dur: f
     if len(nz) > 200:
         wav44 = wav44[max(0, nz[0] - 300) : min(len(wav44), nz[-1] + 650)]
 
+    # Run RVC v2 voice conversion BEFORE final time-fit so natural human vocal timbre is preserved!
+    if rvc is not None:
+        wav44 = rvc.convert(wav44, seed=42 + idx)
+
     cur_dur = len(wav44) / SR
-    # Only compress if longer than max_dur; gentle natural stretch if shorter (never exceed max_dur!)
     if cur_dur > max_dur:
         stretch = max(0.68, max_dur / cur_dur)
     else:
@@ -119,7 +200,6 @@ def synth_rap_line(kokoro: Kokoro, tmp_dir: str, idx: int, text: str, max_dur: f
     y, _ = sf.read(p_out, dtype="float32")
     if y.ndim > 1:
         y = y.mean(axis=1)
-    # Hard safety cap so it can NEVER spill past max_dur into the next slot
     max_len = int(round(max_dur * SR))
     if len(y) > max_len:
         y = y[:max_len]
@@ -221,10 +301,11 @@ def main():
     t_start = time.time()
     print(f"=== Rendering I GOT TO HAVE IT (DDR5) — 90 BPM Ed O.G. Boom-Bap ({N_BARS} bars / {TOTAL_DUR:.1f}s) ===")
 
-    # 1. Generate Half-Bar Snare-Locked 90s East Coast MC Lead + End-Rhyme Punch-Ins + Crew Hook
-    print("1/5 Synthesizing half-bar snare-locked MC vocals (am_onyx), Beat-4 rhyme punch-ins, & crew shouts...")
+    # 1. Generate Half-Bar Snare-Locked RVC v2 Lead MC + Same-Voice Punch-Ins + Male Crew Shouts
+    print("1/5 Synthesizing RVC v2 (woman_2.onnx) lead MC vocals & male crew shouts...")
     kokoro = Kokoro(KOKORO_ONNX, KOKORO_VOICES)
-    tmp_dir = tempfile.mkdtemp(prefix="boombap_ram_v2_")
+    rvc_mc = RvcConverter("woman_2.onnx", f0_up_key=6.0)
+    tmp_dir = tempfile.mkdtemp(prefix="boombap_ram_v5_rvc_")
 
     # Each bar is split into TWO rhythmic half-bar pockets:
     #   Part A starts on Beat 1.0 (locks into Beat 2 snare!)
@@ -300,7 +381,8 @@ def main():
     def get_cached(tag: str, txt: str, dur_s: float, voice: str, speed: float, pitch_st: float, db: float, idx_id: int) -> np.ndarray:
         k = (tag, txt, round(dur_s, 2), voice, round(pitch_st, 2))
         if k not in cache_lines:
-            cache_lines[k] = synth_rap_line(kokoro, tmp_dir, idx_id, txt, dur_s, voice=voice, speed=speed, pitch_st=pitch_st, target_db=db)
+            use_rvc = rvc_mc if tag in ("A", "B") else None
+            cache_lines[k] = synth_rap_line(kokoro, tmp_dir, idx_id, txt, dur_s, voice=voice, speed=speed, pitch_st=pitch_st, target_db=db, rvc=use_rvc)
         return cache_lines[k]
 
     for idx, (bar, pa, pb_t, punch_w, is_hook, crew_txt) in enumerate(bars_data):
@@ -390,8 +472,8 @@ def main():
     vox_bus = mb.norm_rms(np.nan_to_num(lead_wet + crew_wet), -9.0)
 
     # Save isolated vocals for direct auditioning!
-    vox_iso_wav = os.path.join(SAMP_DIR, "got_to_have_ram_boombap_v4_vocals_only.wav")
-    vox_iso_mp3 = os.path.join(ART_DIR, "got_to_have_ram_boombap_v4_vocals_only.mp3")
+    vox_iso_wav = os.path.join(SAMP_DIR, "got_to_have_ram_boombap_v5_rvc_vocals_only.wav")
+    vox_iso_mp3 = os.path.join(ART_DIR, "got_to_have_ram_boombap_v5_rvc_vocals_only.mp3")
     sf.write(vox_iso_wav, np.clip(vox_bus, -0.99, 0.99), SR, subtype="PCM_16")
     os.system(f'ffmpeg -y -i "{vox_iso_wav}" -b:a 192k "{vox_iso_mp3}" -loglevel error')
 
@@ -565,8 +647,8 @@ def main():
     mastered = np.nan_to_num(mastered, nan=0.0, posinf=0.0, neginf=0.0)
     mastered = np.clip(mastered, -0.99, 0.99).astype(np.float32)
 
-    out_wav = os.path.join(SAMP_DIR, "got_to_have_ram_boombap_v4_90bpm.wav")
-    out_mp3 = os.path.join(ART_DIR, "got_to_have_ram_boombap_v4_90bpm.mp3")
+    out_wav = os.path.join(SAMP_DIR, "got_to_have_ram_boombap_v5_rvc_90bpm.wav")
+    out_mp3 = os.path.join(ART_DIR, "got_to_have_ram_boombap_v5_rvc_90bpm.mp3")
     sf.write(out_wav, mastered, SR, subtype="PCM_16")
     os.system(f'ffmpeg -y -i "{out_wav}" -b:a 320k "{out_mp3}" -loglevel error')
 
