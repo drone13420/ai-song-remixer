@@ -38,7 +38,7 @@ OUT_DIR = os.environ.get("AI_REMIXER_OUT_DIR", os.path.join(REPO_ROOT, "output")
 STEM_DIR = os.path.join(OUT_DIR, "scratch", "postpunk_v2_stems")
 VOX_SRC = os.environ.get(
     "AI_REMIXER_VOX_WAV",
-    os.path.join(OUT_DIR, "scratch", "postpunk_vox", "staysafe_vox_clean.wav"),
+    os.path.join(OUT_DIR, "scratch", "postpunk_vox", "staysafe_vox_denoised.wav"),
 )
 V3_STEM_DIR = os.path.join(OUT_DIR, "scratch", "postpunk_v3_stems")
 os.makedirs(V3_STEM_DIR, exist_ok=True)
@@ -167,13 +167,14 @@ def main():
         if i1 > i0:
             vox_dry[i0:i1] += seg[: i1 - i0] * g
 
-    # 3. Soviet Post-Punk Broadcast Vocal FX Chain (Mid + Up-Mid focus, Tape Drive, Wide Dark Concrete Hall!)
+    # 3. Soviet Post-Punk Broadcast Vocal FX Chain (DeepFilterNet3-clean + NoiseGate -> Mid/Up-Mid -> Wide Dark Hall!)
     vox_eq = pb.Pedalboard([
         pb.HighpassFilter(cutoff_frequency_hz=185.0),
-        pb.PeakFilter(cutoff_frequency_hz=620.0, gain_db=3.0, q=0.9),
-        pb.PeakFilter(cutoff_frequency_hz=1850.0, gain_db=3.2, q=1.0),
-        pb.Compressor(threshold_db=-18.0, ratio=4.2, attack_ms=8.0, release_ms=95.0),
-        pb.Distortion(drive_db=4.8),
+        pb.NoiseGate(threshold_db=-42.0, ratio=8.0, attack_ms=4.0, release_ms=110.0),
+        pb.PeakFilter(cutoff_frequency_hz=620.0, gain_db=2.8, q=0.9),
+        pb.PeakFilter(cutoff_frequency_hz=1850.0, gain_db=3.0, q=1.0),
+        pb.Compressor(threshold_db=-16.0, ratio=3.0, attack_ms=8.0, release_ms=95.0),
+        pb.Distortion(drive_db=2.5),
         pb.LowpassFilter(cutoff_frequency_hz=4500.0),
     ])(vox_dry[np.newaxis, :], SR)[0].astype(np.float32)
 
