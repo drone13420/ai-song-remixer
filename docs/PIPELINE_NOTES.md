@@ -74,4 +74,9 @@ Hard-won, verified fixes from building and debugging CPU-only AI vocal covers, h
 - **John Kenza / Melodic Future Bass** (`render_wicked_skies_john_kenza.py` @ 150 BPM / 75 half-time, F Minor / Ab Major):
   - **LFO-Swelling Supersaws**: Modulate wide `vital_pc_supersaw` 7th/9th chord stacks (`Fm9 → DbMaj7 → AbMaj7 → Eb6/9`) with rhythmic dotted-8th / 1/8th Future Bass volume swells + deep kick & Beat-3 snare sidechain (`82%`).
   - **Arrangement Polish**: Contrast lush `FluidR3_GM.sf2` Grand Piano + `vital_crystal_pluck` intros/breakdowns against gated `DragonflyPlateReverb` Beat-3 Future Bass snares, warm musical gliding 808 subs, and sub-2-cent pitch-locked Rubberband R3 vocal chops.
+- **Soviet Post-Punk / Coldwave Mastering Targets** (verified via `reference_analyzer.py` on lossless FLAC references):
+  - **Loudness & Dynamics**: `-5.4` to `-6.4 LUFS`, `8.2–9.2 dB` crest, `1.6–3.0 LU` LRA.
+  - **Spectral Tilt (Lo-Fi Analog Midrange Focus — NOT an EDM smile curve!)**: Relative to `300–800 Hz = 0 dB`, real Soviet Post-Punk rolls off deep sub (`20–60 Hz ≈ -26 dB`, `60–120 Hz ≈ -8 to -14 dB`) AND high air (`5–10 kHz ≈ -20 to -22 dB`, `10–20 kHz ≈ -37 to -40 dB`), keeping energy concentrated in `120 Hz – 2.5 kHz`.
+  - **Tight, Focused Stereo Image**: Pure mono `<150 Hz` (`side/mid ≈ -35 dB`, `corr ≈ 1.00`), narrow vintage stereo mids (`side/mid ≈ -14 dB`, `corr ≈ 0.92`), and controlled high stereo (`side/mid ≈ -9 to -10 dB`, `corr ≈ 0.77–0.84` — avoid negative-correlation super-wide chorus + EDM wideners!).
+
 
