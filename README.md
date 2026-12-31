@@ -12,6 +12,7 @@ Built for programmatic / agent-driven music production using Python, Spotify `Pe
   - [`vital_engine.py`](src/ai_song_remixer/vital_engine.py): Headless driver for real **Vital** (`vitalium.vst3`, 772 parameters) via Spotify `Pedalboard` with 4 custom wavetable patches.
   - [`external_synths.py`](src/ai_song_remixer/external_synths.py): Headless drivers for **Csound 6.18** (`moogladder`, `zdf_ladder`, `wgpluck2`, `reverbsc`) and **FluidSynth** (`FluidR3_GM.sf2`).
   - [`mastering.py`](src/ai_song_remixer/mastering.py): Studio VST3 FX & 6-stage mastering chain (`ZamDelay`, `DragonflyPlate/Hall`, Mid/Side imaging, `ZamAutoSat`, `ZaMultiCompX2`, `ZamEQ2`, `pyloudnorm` LUFS calibration, `Pedalboard` Limiter) with auto dual-mono VST3 support.
+  - [`vocal_align.py`](src/ai_song_remixer/vocal_align.py): Phoneme/word-timed rap & singing alignment engine (`@step[:pitch]` inline beat-grid DSL, `faster-whisper` word extraction + RMS onset refinement, single-pass Rubberband R2 `--timemap` + `--pitchmap` groove warping with MPC swing & Beat-2/4 snare accents).
 - **`tidal_runner/`** — Node.js **TidalCycles / Strudel** (`@strudel/core`, `@strudel/mini`) pattern evaluator (`eval_pattern.mjs`) exporting cycle-accurate JSON haps.
 - **`workflows/`**:
   - `vocal_cover/`: End-to-end CPU ONNX vocal cover pipeline (`Kim_Vocal_2` -> `rmvpe` -> `faster-whisper` -> DiffSinger TIGER + PC-HiFiGAN -> 100% Hard Auto-Tune -> HuBERT + Direct-F0 RVC v2).
