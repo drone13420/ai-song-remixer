@@ -215,3 +215,88 @@ def compare_stem_dissections(
             ),
         }
     return deltas
+
+
+_DEEPFILTER_WORKER_CODE = r'''
+import json, sys, types
+from dataclasses import dataclass
+import numpy as np
+import soundfile as sf
+import torch
+from scipy.signal import resample_poly
+
+@dataclass
+class AudioMetaData:
+    sample_rate: int = 48000
+    num_frames: int = 0
+    num_channels: int = 1
+    bits_per_sample: int = 16
+    encoding: str = "PCM_S"
+
+if "torchaudio.backend.common" not in sys.modules:
+    sys.modules["torchaudio.backend"] = types.ModuleType("torchaudio.backend")
+    mod_c = types.ModuleType("torchaudio.backend.common")
+    mod_c.AudioMetaData = AudioMetaData
+    sys.modules["torchaudio.backend.common"] = mod_c
+
+from df.enhance import enhance, init_df
+
+cfg = json.loads(sys.argv[1])
+torch.set_num_threads(int(cfg.get("threads", 4)))
+model, df_state, _ = init_df()
+sr_df = df_state.sr()
+
+wav, sr = sf.read(cfg["in_path"], dtype="float32")
+mono = wav.mean(axis=1) if wav.ndim > 1 else wav
+mono_48 = resample_poly(mono, sr_df, sr).astype(np.float32) if sr != sr_df else mono
+
+chunk_n = sr_df * int(cfg.get("chunk_sec", 30))
+atten_lim = float(cfg.get("atten_lim_db", 45.0))
+chunks = []
+for i in range(0, len(mono_48), chunk_n):
+    ch = torch.from_numpy(mono_48[i : i + chunk_n]).unsqueeze(0)
+    enh = enhance(model, df_state, ch, atten_lim_db=atten_lim).squeeze(0).numpy()
+    chunks.append(enh)
+
+enh_48 = np.concatenate(chunks)
+enh_out = resample_poly(enh_48, sr, sr_df).astype(np.float32)[: len(mono)] if sr != sr_df else enh_48[: len(mono)]
+sf.write(cfg["out_path"], enh_out, sr, subtype="PCM_16")
+print("DF_RESULT_JSON:" + json.dumps({"out_path": cfg["out_path"], "sr": sr, "samples": int(len(enh_out))}))
+'''
+
+
+def denoise_speech_deepfilternet(
+    in_path: str,
+    out_path: str,
+    atten_lim_db: float = 45.0,
+    chunk_sec: int = 30,
+    threads: int = 4,
+    python_bin: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Denoise archival/Demucs-isolated speech using DeepFilterNet3 (strips film hiss, hum, & room noise)."""
+    py = _resolve_demucs_python(python_bin)
+    payload = json.dumps(
+        {
+            "in_path": os.path.abspath(in_path),
+            "out_path": os.path.abspath(out_path),
+            "atten_lim_db": atten_lim_db,
+            "chunk_sec": chunk_sec,
+            "threads": threads,
+        }
+    )
+    proc = subprocess.run(
+        [py, "-c", _DEEPFILTER_WORKER_CODE, payload],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"DeepFilterNet3 denoising failed (exit {proc.returncode}):\n"
+            f"{proc.stderr[-1500:]}"
+        )
+    for line in reversed(proc.stdout.splitlines()):
+        if line.startswith("DF_RESULT_JSON:"):
+            return json.loads(line[len("DF_RESULT_JSON:") :])
+    raise RuntimeError("DeepFilterNet3 worker completed without returning DF_RESULT_JSON.")
+
