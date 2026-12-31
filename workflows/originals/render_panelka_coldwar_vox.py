@@ -134,30 +134,30 @@ def main():
     vox_mono = vox_src.mean(axis=1) if vox_src.ndim > 1 else vox_src
 
     # 2. Beat-locked Cold War English vocal arrangement (bar_pos, src_start, src_end, pitch_st, gain, expected_text)
-    #    Every start/end includes safe 70-120ms padding from word-level faster-whisper timestamps!
+    #    Every start/end uses exact word-level faster-whisper timestamps + generous 350-450ms consonant tails!
     cues = [
         # Intro (Bars 0-8)
-        (1.5,   0.10,   4.78, -1.0, 0.95, "in minutes by enemy missiles in hours by enemy aircraft"),
-        (5.75, 161.24, 163.06, -1.0, 1.05, "These are the facts"),
+        (1.5,   0.10,   5.05, -1.0, 0.95, "in minutes by enemy missiles in hours by enemy aircraft"),
+        (5.75, 161.24, 163.40, -1.0, 1.05, "These are the facts"),
         # Verse 1 (Bars 8-24)
         (8.5,  54.14,  59.56, -1.0, 1.00, "To avoid surprise disaster some of our aircraft must always be in the sky"),
-        (12.5, 59.42,  62.90, -1.0, 1.00, "or on the alert carrying nuclear weapons"),
-        (16.0, 65.92,  68.26, -1.0, 1.00, "These weapons are always unarmed"),
-        (19.5, 100.74, 103.90, -1.0, 1.00, "But we want to know the facts about one question"),
+        (12.5, 59.42,  63.20, -1.0, 1.00, "or on the alert carrying nuclear weapons"),
+        (16.0, 65.92,  68.55, -1.0, 1.00, "These weapons are always unarmed"),
+        (19.5, 100.74, 104.20, -1.0, 1.00, "But we want to know the facts about one question"),
         # Chorus 1 (Bars 24-40)
-        (24.25, 108.04, 114.36, -1.0, 1.08, "Do we live in danger of nuclear explosion and radioactive fallout if one of these airplanes should crash"),
-        (29.5,  151.24, 154.96, -1.0, 1.06, "But airplanes just like it have crashed and burned"),
-        (33.5,  155.88, 160.38, -1.0, 1.08, "There was no nuclear explosion no radioactive fallout"),
-        (37.5,  161.24, 163.06, -1.0, 1.12, "These are the facts"),
+        (24.25, 108.04, 114.70, -1.0, 1.08, "Do we live in danger of nuclear explosion and radioactive fallout if one of these airplanes should crash"),
+        (29.5,  151.24, 155.20, -1.0, 1.06, "But airplanes just like it have crashed and burned"),
+        (33.5,  155.88, 160.65, -1.0, 1.08, "There was no nuclear explosion no radioactive fallout"),
+        (37.5,  161.24, 163.40, -1.0, 1.12, "These are the facts"),
         # Bridge (Bars 40-48) — bleak concrete spaciousness
-        (41.0,   7.78,  15.10, -1.2, 1.02, "our cities our farms our factories"),
+        (41.0,   7.78,  15.35, -1.2, 1.02, "our cities our farms our factories"),
         # Final Chorus (Bars 48-60)
-        (48.25, 172.54, 176.04, -1.0, 1.10, "But nuclear weapons have been dropped inadvertently"),
-        (51.75, 176.92, 181.14, -1.0, 1.10, "There was no nuclear explosion no radioactive fallout"),
-        (55.5,  181.74, 183.12, -1.0, 1.15, "These are the facts"),
-        (57.5,  161.24, 163.06, -2.0, 0.92, "These are the facts"),
+        (48.25, 173.15, 176.35, -1.0, 1.10, "But nuclear weapons have been dropped inadvertently"),
+        (51.75, 176.92, 181.40, -1.0, 1.10, "There was no nuclear explosion no radioactive fallout"),
+        (55.5,  181.74, 183.40, -1.0, 1.15, "These are the facts"),
+        (57.5,  161.24, 163.40, -1.5, 0.94, "These are the facts"),
         # Outro (Bars 60-64)
-        (60.5,  65.92,  68.26, -1.5, 0.85, "These weapons are always unarmed"),
+        (60.5,  65.92,  68.55, -1.5, 0.85, "These weapons are always unarmed"),
     ]
 
     vox_dry = np.zeros(TOTAL_LEN, dtype=np.float32)
@@ -174,12 +174,12 @@ def main():
     # 3. Soviet Post-Punk Broadcast Vocal FX Chain (DeepFilterNet3-clean + NoiseGate -> Mid/Up-Mid -> Wide Dark Hall!)
     vox_eq = pb.Pedalboard([
         pb.HighpassFilter(cutoff_frequency_hz=185.0),
-        pb.NoiseGate(threshold_db=-42.0, ratio=8.0, attack_ms=4.0, release_ms=110.0),
-        pb.PeakFilter(cutoff_frequency_hz=620.0, gain_db=2.8, q=0.9),
-        pb.PeakFilter(cutoff_frequency_hz=1850.0, gain_db=3.0, q=1.0),
+        pb.NoiseGate(threshold_db=-46.0, ratio=6.0, attack_ms=3.0, release_ms=180.0),
+        pb.PeakFilter(cutoff_frequency_hz=620.0, gain_db=2.6, q=0.9),
+        pb.PeakFilter(cutoff_frequency_hz=2100.0, gain_db=3.2, q=1.0),
         pb.Compressor(threshold_db=-16.0, ratio=3.0, attack_ms=8.0, release_ms=95.0),
-        pb.Distortion(drive_db=2.5),
-        pb.LowpassFilter(cutoff_frequency_hz=4500.0),
+        pb.Distortion(drive_db=2.2),
+        pb.LowpassFilter(cutoff_frequency_hz=6400.0),
     ])(vox_dry[np.newaxis, :], SR)[0].astype(np.float32)
 
     vox_st = to_mono_stereo(vox_eq)
