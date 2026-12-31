@@ -23,7 +23,7 @@ import onnxruntime as ort
 from scipy.signal import butter, medfilt, resample_poly, sosfiltfilt, stft
 
 
-DEFAULT_RVC_DIR = "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/fdca354b-aedb-426f-96c2-75f942efa32b/scratch/rvc-test"
+DEFAULT_RVC_DIR = os.environ.get("AI_REMIXER_RVC_DIR", os.path.join(".", "models", "rvc"))
 
 
 def _hz_to_mel_htk(hz: np.ndarray | float) -> np.ndarray | float:
