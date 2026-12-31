@@ -78,5 +78,8 @@ Hard-won, verified fixes from building and debugging CPU-only AI vocal covers, h
   - **Loudness & Dynamics**: `-5.4` to `-6.4 LUFS`, `8.2–9.2 dB` crest, `1.6–3.0 LU` LRA.
   - **Spectral Tilt (Lo-Fi Analog Midrange Focus — NOT an EDM smile curve!)**: Relative to `300–800 Hz = 0 dB`, real Soviet Post-Punk rolls off deep sub (`20–60 Hz ≈ -26 dB`, `60–120 Hz ≈ -8 to -14 dB`) AND high air (`5–10 kHz ≈ -20 to -22 dB`, `10–20 kHz ≈ -37 to -40 dB`), keeping energy concentrated in `120 Hz – 2.5 kHz`.
   - **Tight, Focused Stereo Image**: Pure mono `<150 Hz` (`side/mid ≈ -35 dB`, `corr ≈ 1.00`), narrow vintage stereo mids (`side/mid ≈ -14 dB`, `corr ≈ 0.92`), and controlled high stereo (`side/mid ≈ -9 to -10 dB`, `corr ≈ 0.77–0.84` — avoid negative-correlation super-wide chorus + EDM wideners!).
-
-
+  - **Per-Stem Mix Balance (measured via `stem_dissector.py` + Demucs `htdemucs_6s`, using `soundfile` I/O to bypass CPU `torchaudio` `libnvrtc.so.13` errors)**:
+    - **Drums**: `-9.5` to `-10.4 LUFS` below master (`~9–10%` energy share), high transient crest (`18.4–18.5 dB`), nearly mono (`Mid S/M ≈ -37 dB`, `Hi S/M ≈ -27 to -29 dB`), `~80%` energy in Low-Mid (`120–300 Hz`) + `~10%` Presence (`2–5 kHz`) — woody vintage drum machine, NOT booming `<120 Hz` sub-kick.
+    - **Bass**: `-6.5` to `-8.0 LUFS` below master (`~19–24%` energy share), dead mono (`Mid S/M ≤ -41 dB`), `11–12.5 dB` crest, `73–88%` energy in Low-Mid (`120–300 Hz`).
+    - **Chorus Guitar / Lead**: `-3.9` to `-6.7 LUFS` below master (`~22–34%` energy share), warm Mid-centric (`300–800 Hz`, 43–68%), subtle focused stereo (`Mid S/M ≈ -15 to -17 dB`, `Hi S/M ≈ -12.5 to -16 dB` — never `> 0 dB` Side/Mid!).
+    - **Vocals (when present)**: `-4.6` to `-5.7 LUFS` below master (`~13–23%` energy share), Mid + Upper-Mid (`300 Hz–2 kHz`, ~82%), and the **widest** element in the mix via dark hall reverb (`Mid S/M ≈ -9 dB`, `Hi S/M ≈ -5.5 to -8.3 dB`).
