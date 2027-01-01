@@ -354,3 +354,314 @@ def rhythmic_gate(
 
     out[i0:i1] *= env[:, np.newaxis]
     return out
+
+
+# ---------------------------------------------------------------------------
+# Vol. 2 Advanced Glitch / Spectral / Turntable / Resonator DSP Effects
+# ---------------------------------------------------------------------------
+
+
+def stutter_slice_scramble(
+    audio: np.ndarray,
+    sr: int,
+    t_start: float,
+    t_dur: float,
+    slice_sec: float = 0.104167,
+    reverse_prob: float = 0.35,
+    pitch_jump_prob: float = 0.30,
+    seed: int = 77,
+) -> np.ndarray:
+    """Breakcore / IDM beat-slicer: scrambles micro-slices with random reverse & pitch jumps."""
+    out = _ensure_stereo(audio)
+    i0 = max(0, int(round(t_start * sr)))
+    i1 = min(len(out), int(round((t_start + t_dur) * sr)))
+    n = i1 - i0
+    slice_n = max(64, int(round(slice_sec * sr)))
+    n_slices = n // slice_n
+    if n_slices < 2:
+        return out
+
+    rng = np.random.default_rng(seed)
+    src = out[i0 : i0 + n_slices * slice_n].copy()
+    slices = [src[k * slice_n : (k + 1) * slice_n].copy() for k in range(n_slices)]
+    order = rng.permutation(n_slices)
+
+    pitch_choices = [0.75, 1.25, 1.5, 2.0]  # -5 st, +4 st, +7 st, +12 st
+    buf = np.zeros_like(src)
+    for k, idx in enumerate(order):
+        seg = slices[int(idx)].copy()
+        if rng.random() < reverse_prob:
+            seg = seg[::-1].copy()
+        if rng.random() < pitch_jump_prob:
+            spd = float(rng.choice(pitch_choices))
+            seg = _resample_linear(seg, spd)
+            if len(seg) < slice_n:
+                seg = np.tile(seg, (slice_n // len(seg) + 2, 1))[:slice_n]
+            else:
+                seg = seg[:slice_n]
+        buf[k * slice_n : (k + 1) * slice_n] = _micro_fade(seg, fade_samples=min(72, slice_n // 5))
+
+    out[i0 : i0 + len(buf)] = buf
+    return out
+
+
+def spectral_fft_freeze_smear(
+    audio: np.ndarray,
+    sr: int,
+    t_start: float,
+    t_dur: float,
+    n_fft: int = 2048,
+    hop: int = 512,
+    bin_scramble: int = 0,
+    wet: float = 0.85,
+    seed: int = 88,
+) -> np.ndarray:
+    """Phase-vocoder FFT spectral freeze & crystalline phase-randomized smear (with optional bin scramble)."""
+    out = _ensure_stereo(audio)
+    i0 = max(0, int(round(t_start * sr)))
+    i1 = min(len(out), int(round((t_start + t_dur) * sr)))
+    n = i1 - i0
+    if n < n_fft:
+        return out
+
+    rng = np.random.default_rng(seed)
+    src = out[i0:i1].copy()
+    win = np.hanning(n_fft).astype(np.float32)
+
+    # Capture reference magnitude spectrum from first frame
+    ref_mag = np.abs(np.fft.rfft(src[:n_fft] * win[:, np.newaxis], axis=0))
+    if bin_scramble > 1:
+        # Locally permute frequency bins in blocks for metallic cyber-shimmer
+        for b in range(4, len(ref_mag) - bin_scramble, bin_scramble):
+            perm = rng.permutation(bin_scramble)
+            ref_mag[b : b + bin_scramble] = ref_mag[b + perm]
+
+    res = np.zeros((n, 2), dtype=np.float32)
+    norm = np.zeros((n, 1), dtype=np.float32)
+    n_bins = ref_mag.shape[0]
+
+    for pos in range(0, n - n_fft, hop):
+        # Blend frozen magnitude with live magnitude (75% frozen / 25% live movement)
+        live_mag = np.abs(np.fft.rfft(src[pos : pos + n_fft] * win[:, np.newaxis], axis=0))
+        mag = 0.78 * ref_mag + 0.22 * live_mag
+        # Independent stereo random phases -> wide crystalline spectral cloud!
+        phases = rng.uniform(-np.pi, np.pi, size=(n_bins, 2)).astype(np.float32)
+        spec = mag * np.exp(1j * phases)
+        frame = np.fft.irfft(spec, n=n_fft, axis=0).astype(np.float32) * win[:, np.newaxis]
+        res[pos : pos + n_fft] += frame
+        norm[pos : pos + n_fft] += (win ** 2)[:, np.newaxis]
+
+    res /= np.maximum(norm, 1e-4)
+    res = _micro_fade(res, fade_samples=256)
+    out[i0:i1] = (1.0 - wet) * src + wet * res
+    return out
+
+
+def vinyl_scratch_wobble(
+    audio: np.ndarray,
+    sr: int,
+    t_start: float,
+    t_dur: float,
+    cycles: float = 3.5,
+    depth_sec: float = 0.14,
+) -> np.ndarray:
+    """DJ turntable forward/backward scratch scrub over `[t_start, t_start+t_dur]`."""
+    out = _ensure_stereo(audio)
+    i0 = max(0, int(round(t_start * sr)))
+    i1 = min(len(out), int(round((t_start + t_dur) * sr)))
+    n = i1 - i0
+    if n < 128:
+        return out
+
+    src = out[i0:i1].copy()
+    u = np.linspace(0.0, 1.0, n, dtype=np.float64)
+    # Forward drift + strong sinusoidal back-and-forth scrub
+    read_pos = (u * n * 0.45) + (depth_sec * sr) * np.sin(2.0 * np.pi * cycles * (u ** 1.15))
+    read_pos = np.clip(np.abs(read_pos), 0.0, n - 1.001)
+
+    p0 = np.floor(read_pos).astype(np.int64)
+    p1 = np.minimum(p0 + 1, n - 1)
+    frac = (read_pos - p0).astype(np.float32)[:, np.newaxis]
+    scratched = (src[p0] * (1.0 - frac) + src[p1] * frac).astype(np.float32)
+
+    # Subtle vinyl fader-cut envelope on turnaround peaks
+    vel = np.abs(np.gradient(read_pos))
+    cut = np.clip(vel * 0.85 + 0.15, 0.15, 1.0).astype(np.float32)[:, np.newaxis]
+    out[i0:i1] = _micro_fade(scratched * cut, fade_samples=96)
+    return out
+
+
+def ring_mod_chirp(
+    audio: np.ndarray,
+    sr: int,
+    t_start: float,
+    t_dur: float,
+    f_start: float = 120.0,
+    f_end: float = 2200.0,
+    stereo_detune_hz: float = 9.0,
+    wet: float = 0.80,
+) -> np.ndarray:
+    """Exponential carrier-sweep stereo ring modulator for sci-fi metallic sideband zaps."""
+    out = _ensure_stereo(audio)
+    i0 = max(0, int(round(t_start * sr)))
+    i1 = min(len(out), int(round((t_start + t_dur) * sr)))
+    n = i1 - i0
+    if n < 64:
+        return out
+
+    u = np.linspace(0.0, 1.0, n, dtype=np.float64)
+    freq_l = f_start * ((f_end / max(f_start, 1.0)) ** u)
+    freq_r = freq_l + stereo_detune_hz
+    car_l = np.sin(2.0 * np.pi * np.cumsum(freq_l) / sr).astype(np.float32)
+    car_r = np.sin(2.0 * np.pi * np.cumsum(freq_r) / sr).astype(np.float32)
+    carrier = np.stack([car_l, car_r], axis=1)
+
+    seg = out[i0:i1].copy()
+    mod = seg * carrier * 1.45
+    out[i0:i1] = (1.0 - wet) * seg + wet * mod
+    return out
+
+
+def karplus_metallic_resonator(
+    audio: np.ndarray,
+    sr: int,
+    t_start: float,
+    t_dur: float,
+    midi_chord: Sequence[int] = (54, 61, 69, 76),
+    feedback: float = 0.78,
+    wet: float = 0.65,
+) -> np.ndarray:
+    """Excite a tuned multi-note comb bank so drums/synths ring like liquid-metal strings."""
+    out = _ensure_stereo(audio)
+    i0 = max(0, int(round(t_start * sr)))
+    i1 = min(len(out), int(round((t_start + t_dur) * sr)))
+    n = i1 - i0
+    if n < 256:
+        return out
+
+    seg = out[i0:i1].copy()
+    res = np.zeros_like(seg)
+    idx = np.arange(n, dtype=np.int64)
+
+    for m in midi_chord:
+        hz = 440.0 * (2.0 ** ((m - 69) / 12.0))
+        d = max(12, int(round(sr / hz)))
+        g = feedback
+        for k in range(1, 14):
+            shift = k * d
+            if shift >= n or g < 0.02:
+                break
+            res[shift:] += seg[: n - shift] * (g / len(midi_chord))
+            g *= feedback
+
+    # Gentle high-cut inside resonator for liquid-metal warmth
+    lp = butter(2, min(6800.0, sr * 0.45), btype="low", fs=sr, output="sos")
+    res = sosfilt(lp, res, axis=0).astype(np.float32)
+    out[i0:i1] = np.tanh((1.0 - wet) * seg + wet * (seg * 0.5 + res * 1.35)).astype(np.float32)
+    return out
+
+
+def cd_skip_dropout(
+    audio: np.ndarray,
+    sr: int,
+    t_start: float,
+    t_dur: float,
+    skip_ms: float = 24.0,
+    dropout_prob: float = 0.30,
+    seed: int = 99,
+) -> np.ndarray:
+    """Scratched CD laser skip: ultra-tight 18-35 ms locked micro-loops + stark digital mute dropouts."""
+    out = _ensure_stereo(audio)
+    i0 = max(0, int(round(t_start * sr)))
+    i1 = min(len(out), int(round((t_start + t_dur) * sr)))
+    n = i1 - i0
+    skip_n = max(128, int(round(skip_ms * 0.001 * sr)))
+    if n < skip_n * 2:
+        return out
+
+    rng = np.random.default_rng(seed)
+    src = out[i0:i1].copy()
+    buf = np.zeros_like(src)
+    pos = 0
+    while pos < n:
+        end = min(n, pos + skip_n)
+        if rng.random() < dropout_prob:
+            buf[pos:end] = 0.0  # Hard digital optical-read dropout!
+        else:
+            # Either repeat previous micro-frame (laser stuck!) or grab current
+            src_pos = max(0, pos - skip_n) if (pos >= skip_n and rng.random() < 0.65) else pos
+            chunk = src[src_pos : min(n, src_pos + (end - pos))]
+            buf[pos : pos + len(chunk)] = chunk
+        pos = end
+
+    out[i0:i1] = buf
+    return out
+
+
+def bouncing_ball_delay(
+    audio: np.ndarray,
+    sr: int,
+    t_start: float,
+    t_dur: float,
+    initial_delay_sec: float = 0.24,
+    shrink_ratio: float = 0.72,
+    n_bounces: int = 14,
+    decay: float = 0.86,
+    wet: float = 0.85,
+) -> np.ndarray:
+    """Accelerating bouncing-ball gravity echo whose repeats speed up until fusing into a buzz."""
+    out = _ensure_stereo(audio)
+    i0 = max(0, int(round(t_start * sr)))
+    i1 = min(len(out), int(round((t_start + t_dur) * sr)))
+    n = i1 - i0
+    if n < 256:
+        return out
+
+    # Capture initial transient hit (~140 ms) to bounce
+    hit_n = min(n, max(128, int(round(min(0.14, initial_delay_sec * 0.8) * sr))))
+    hit = _micro_fade(out[i0 : i0 + hit_n].copy(), fade_samples=48)
+
+    buf = np.zeros((n, 2), dtype=np.float32)
+    cur_t = 0.0
+    dt = initial_delay_sec
+    gain = 1.0
+    for k in range(n_bounces):
+        p = int(round(cur_t * sr))
+        if p >= n or gain < 0.03:
+            break
+        # Alternate subtle stereo bounce pan
+        gL, gR = (1.0, 0.55) if (k % 2 == 0) else (0.55, 1.0)
+        nw = min(n - p, len(hit))
+        buf[p : p + nw, 0] += hit[:nw, 0] * gain * gL
+        buf[p : p + nw, 1] += hit[:nw, 1] * gain * gR
+        cur_t += dt
+        dt = max(0.008, dt * shrink_ratio)
+        gain *= decay
+
+    out[i0:i1] = np.tanh((1.0 - wet) * out[i0:i1] + wet * buf).astype(np.float32)
+    return out
+
+
+def wavefold_chaos_shaper(
+    audio: np.ndarray,
+    sr: int,
+    t_start: float,
+    t_dur: float,
+    drive: float = 3.8,
+    wet: float = 0.82,
+) -> np.ndarray:
+    """Buchla-style West-Coast wavefolder with asymmetric stereo harmonic folding."""
+    out = _ensure_stereo(audio)
+    i0 = max(0, int(round(t_start * sr)))
+    i1 = min(len(out), int(round((t_start + t_dur) * sr)))
+    if i1 - i0 < 64:
+        return out
+
+    seg = out[i0:i1].copy()
+    # Asymmetric L/R fold drive creates wide, metallic, hyper-plastic overtones
+    folded_l = np.sin(np.pi * drive * seg[:, 0]) * 0.78
+    folded_r = np.sin(np.pi * (drive * 1.18) * seg[:, 1] + 0.15) * 0.78
+    folded = np.stack([folded_l, folded_r], axis=1).astype(np.float32)
+    out[i0:i1] = (1.0 - wet) * seg + wet * folded
+    return out
+
