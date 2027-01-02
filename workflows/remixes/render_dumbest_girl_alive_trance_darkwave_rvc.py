@@ -31,7 +31,12 @@ if REPO_SRC not in sys.path:
     sys.path.insert(0, REPO_SRC)
 
 from ai_song_remixer.external_synths import render_fluidsynth_events
-from ai_song_remixer.glitch_fx import ping_pong_tempo_delay, spectral_fft_freeze_smear, tape_stop
+from ai_song_remixer.glitch_fx import (
+    apply_darkwave_vocoder,
+    ping_pong_tempo_delay,
+    spectral_fft_freeze_smear,
+    tape_stop,
+)
 from ai_song_remixer.mastering import _run_vst3, master_track_vst3, process_hall_fx_vst3
 from ai_song_remixer.rvc_engine import RvcEngine
 from ai_song_remixer.synth import patch_metallic_909_hat
@@ -43,6 +48,7 @@ RVC_DIR = os.environ.get("AI_REMIXER_RVC_DIR", os.path.join(OUT_DIR, "scratch", 
 RVC_MODEL = os.environ.get("AI_REMIXER_RVC_MODEL", "woman_2.onnx")
 RVC_F0_SHIFT = float(os.environ.get("AI_REMIXER_RVC_F0_SHIFT", "0.0"))
 RVC_AUTOTUNE = float(os.environ.get("AI_REMIXER_RVC_AUTOTUNE", "0.0"))
+RVC_VOCODER = os.environ.get("AI_REMIXER_RVC_VOCODER", "0").strip().lower() in ("1", "true", "yes")
 G_HARM_MINOR_PCS = (7, 9, 10, 0, 2, 3, 6)  # G, A, Bb, C, D, Eb, F#
 WORK_DIR = os.path.join(OUT_DIR, "scratch", "dga_darkwave")
 os.makedirs(WORK_DIR, exist_ok=True)
@@ -416,11 +422,30 @@ def main():
     )
     lead_bus = norm_rms(lead_wet, -15.4)
 
-    # 6. Ghostly Darkwave RVC v2 Vocal & Gothic Chorus Guitar Chain
+    # 6. Ghostly Darkwave RVC v2 Vocal (+ Optional Mr.Kitty Vocoder) & Gothic Chorus Guitar Chain
     print("6/7 Processing RVC v2 vocals & guitar through darkwave chorus, dotted-8th delay & gothic hall...")
     orig_rms = float(np.sqrt(np.mean(vox_134 ** 2) + 1e-12))
     rvc_rms = float(np.sqrt(np.mean(vox_rvc ** 2) + 1e-12))
     vox_rvc_matched = (vox_rvc * (orig_rms / rvc_rms)).astype(np.float32)
+
+    if RVC_VOCODER:
+        print("   Applying 28-band Mr.Kitty darkwave stereo vocoder (carrier = Vital G-Minor supersaw chords)...")
+        # Feed bright, unfiltered pad_raw supersaw chords as carrier for lush darkwave vocoder shimmer!
+        vox_stage = apply_darkwave_vocoder(
+            modulator=vox_rvc_matched,
+            carrier=pad_raw,
+            sr=SR,
+            n_bands=28,
+            f_min=120.0,
+            f_max=9600.0,
+            env_ms=14.0,
+            sibilance_blend=0.28,
+            stereo_spread=0.38,
+            wet=0.78,
+            dry_lead=0.34,
+        )
+    else:
+        vox_stage = vox_rvc_matched
 
     vox_eq = pb.Pedalboard([
         pb.HighpassFilter(cutoff_frequency_hz=170.0),
@@ -431,7 +456,7 @@ def main():
         pb.Gain(gain_db=4.5),
         pb.Distortion(drive_db=2.5),
         pb.LowpassFilter(cutoff_frequency_hz=13500.0),
-    ])(vox_rvc_matched.T, SR).T.astype(np.float32)
+    ])(vox_stage.T, SR).T.astype(np.float32)
     vox_del = ping_pong_tempo_delay(vox_eq, SR, delay_sec=BEAT * 0.75, feedback=0.44, wet=0.22, lp_hz=6400.0)
     vox_rvc_bus = process_hall_fx_vst3(vox_del, SR, wet_pct=28.0)
 
@@ -497,7 +522,11 @@ def main():
     if cur_pk > peak_cap:
         mastered = (mastered * (peak_cap / cur_pk)).astype(np.float32)
 
-    suffix = "_autotune" if RVC_AUTOTUNE > 0 else ""
+    suffix = ""
+    if RVC_AUTOTUNE > 0:
+        suffix += "_autotune"
+    if RVC_VOCODER:
+        suffix += "_vocoder"
     out_main = f"dumbest_girl_alive_trance_darkwave_rvc2{suffix}_134bpm.mp3"
     out_vox = f"dumbest_girl_alive_darkwave_rvc2{suffix}_vox_only.mp3"
     out_inst = f"dumbest_girl_alive_darkwave_rvc2{suffix}_inst_only.mp3"

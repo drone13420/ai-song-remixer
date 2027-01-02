@@ -772,3 +772,93 @@ def process_hyperpop_vocal(
     raise ValueError(f"Unknown hyperpop vocal preset: {preset}")
 
 
+def apply_darkwave_vocoder(
+    modulator: np.ndarray,
+    carrier: np.ndarray,
+    sr: int = 44100,
+    n_bands: int = 28,
+    f_min: float = 120.0,
+    f_max: float = 9600.0,
+    env_ms: float = 14.0,
+    sibilance_blend: float = 0.28,
+    stereo_spread: float = 0.35,
+    wet: float = 0.72,
+    dry_lead: float = 0.38,
+) -> np.ndarray:
+    """
+    Mr.Kitty / Roland VP-330 / MicroKORG-style 28-band stereo darkwave channel vocoder.
+    - Modulator: vocal waveform (mono or stereo; e.g., RVC v2 + Hard Auto-Tune)
+    - Carrier: rich unfiltered stereo synth chord stack (e.g., Vital supersaw)
+    - Equalizes carrier band RMS so upper vocal formants (2–6 kHz) sparkle clearly,
+      alternates band stereo pan for wide darkwave halo, and blends high-passed (>4.8 kHz)
+      unvoiced sibilance so lyrics stay razor-clear.
+    """
+    from scipy.ndimage import uniform_filter1d
+    from scipy.signal import butter, sosfilt, sosfiltfilt
+
+    def _as_stereo(x: np.ndarray) -> np.ndarray:
+        a = np.nan_to_num(x.astype(np.float32))
+        return np.stack([a, a], axis=1) if a.ndim == 1 else a[:, :2]
+
+    mod_st = _as_stereo(modulator)
+    car_st = _as_stereo(carrier)
+    n = min(len(mod_st), len(car_st))
+    mod_st = mod_st[:n]
+    car_st = car_st[:n]
+    mod_mono = mod_st.mean(axis=1).astype(np.float32)
+
+    edges = np.geomspace(f_min, min(f_max, sr * 0.45), n_bands + 1)
+    env_win = max(8, int(round(env_ms * 0.001 * sr)))
+    voc_out = np.zeros((n, 2), dtype=np.float32)
+
+    for k in range(n_bands):
+        f_lo, f_hi = float(edges[k]), float(edges[k + 1])
+        sos = butter(2, [f_lo, f_hi], btype="bandpass", fs=sr, output="sos")
+
+        # Modulator band RMS envelope (fast syllable tracking)
+        m_band = sosfilt(sos, mod_mono).astype(np.float32)
+        env = np.sqrt(uniform_filter1d(m_band ** 2, size=env_win) + 1e-12).astype(np.float32)
+
+        # Carrier band normalized to unit RMS so upper formants stay bright & glassy
+        c_band = sosfilt(sos, car_st, axis=0).astype(np.float32)
+        c_rms = float(np.sqrt(np.mean(c_band ** 2) + 1e-12))
+        if c_rms > 1e-6:
+            c_band *= 1.0 / c_rms
+
+        # Alternating micro-pan across bands for lush stereo darkwave choral width
+        pan = stereo_spread if (k % 2 == 0) else -stereo_spread
+        gL = float(np.cos((pan + 1.0) * np.pi / 4.0))
+        gR = float(np.sin((pan + 1.0) * np.pi / 4.0))
+
+        # Slight presence lift on 1.5–5.5 kHz formant bands
+        fc = np.sqrt(f_lo * f_hi)
+        formant_boost = 1.35 if (1400.0 <= fc <= 5500.0) else 1.0
+
+        voc_out[:, 0] += c_band[:, 0] * env * gL * formant_boost
+        voc_out[:, 1] += c_band[:, 1] * env * gR * formant_boost
+
+    # Match vocoder output active RMS to modulator active RMS
+    active = np.abs(mod_mono) > 0.015
+    if np.any(active):
+        m_rms = float(np.sqrt(np.mean(mod_st[active] ** 2) + 1e-12))
+        v_rms = float(np.sqrt(np.mean(voc_out[active] ** 2) + 1e-12))
+        if v_rms > 1e-7:
+            voc_out *= m_rms / v_rms
+
+    # Unvoiced sibilance / consonant bypass (> 4.8 kHz HPF from dry modulator)
+    if sibilance_blend > 0.0 and n > 64:
+        hp = butter(3, 4800.0, btype="high", fs=sr, output="sos")
+        sib = sosfiltfilt(hp, mod_st, axis=0).astype(np.float32)
+        voc_out = voc_out + sibilance_blend * sib
+
+    # Gate dead silence from modulator so carrier never bleeds between phrases
+    mod_env = np.sqrt(uniform_filter1d(mod_mono ** 2, size=int(0.03 * sr)) + 1e-12)
+    gate = np.clip(mod_env / 0.006, 0.0, 1.0)[:, np.newaxis].astype(np.float32)
+    voc_out *= gate
+
+    # Parallel Mr.Kitty blend: wide vocoder chord halo + centered hard-autotuned lead
+    blended = wet * voc_out + dry_lead * mod_st
+    return np.nan_to_num(blended).astype(np.float32)
+
+
+
