@@ -38,6 +38,7 @@ from ai_song_remixer.vital_engine import render_vital_track
 
 OUT_DIR = os.environ.get("AI_REMIXER_OUT_DIR", os.path.join(REPO_ROOT, "output"))
 STEM_DIR = os.environ.get("AI_REMIXER_DGA_STEMS", os.path.join(OUT_DIR, "scratch", "dga_stems"))
+BARITONE_MODE = os.environ.get("AI_REMIXER_BARITONE", "0").strip().lower() in ("1", "true", "yes")
 WORK_DIR = os.path.join(OUT_DIR, "scratch", "dga_postpunk")
 os.makedirs(WORK_DIR, exist_ok=True)
 
@@ -111,6 +112,33 @@ def stretch_stem_r3(in_wav: str, out_wav: str, time_ratio: float, pitch_st: floa
     return fit_len(w, TOTAL_LEN)
 
 
+def build_baritone_vocal_r3(in_wav: str, out_wav: str, time_ratio: float, formant_shift_st: float = -3.2) -> np.ndarray:
+    """
+    Viktor Tsoi / Molchat Doma Slavic baritone vocal transform:
+      1. Drops pitch an exact octave (-12.0 st -> 100% locked in A Minor) + time-stretch
+         while darkening vocal-tract formants by `formant_shift_st` (-3.2 st -> deep chesty
+         baritone timbre without slow-motion Darth Vader muddiness):
+         - Pass 1: `-t time_ratio -p (formant_shift_st)` WITHOUT `--formant` (darkens formants)
+         - Pass 2: `-p (-12.0 - formant_shift_st)` WITH `--formant` (lands at exact -12.0 st)
+    """
+    if not os.path.exists(out_wav):
+        tmp_wav = out_wav + ".tmp_f.wav"
+        subprocess.run(
+            ["rubberband", "-3", "-t", f"{time_ratio:.6f}", "-p", f"{formant_shift_st:.2f}", in_wav, tmp_wav],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        rem_pitch = -12.0 - formant_shift_st
+        subprocess.run(
+            ["rubberband", "-3", "-p", f"{rem_pitch:.2f}", "--formant", tmp_wav, out_wav],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        if os.path.exists(tmp_wav):
+            os.remove(tmp_wav)
+    w, sr = sf.read(out_wav, dtype="float32")
+    assert sr == SR
+    return fit_len(w, TOTAL_LEN)
+
+
 def synth_woody_linndrum_kick(dur: float = 0.17) -> np.ndarray:
     """Woody 1980s LinnDrum / LM-2 kick: punchy 120-250 Hz thump without EDM sub boom."""
     n = int(round(dur * SR))
@@ -163,12 +191,21 @@ def main():
     print(f"=== Rendering DUMBEST GIRL ALIVE — 142 BPM Soviet Post-Punk Remix (A Minor, {N_BARS} bars) ===")
 
     # 1. Time-Stretch Official Stems (150 -> 142 BPM, 0.0 st native A Minor)
-    print(f"1/6 Time-stretching official stems (150 -> 142 BPM, ratio={TIME_RATIO:.4f}x, A Minor)...")
-    vox_142 = stretch_stem_r3(
-        os.path.join(STEM_DIR, "Vocal.wav"),
-        os.path.join(WORK_DIR, "vocal_142_am.wav"),
-        TIME_RATIO, PITCH_ST, formant=True,
-    )
+    if BARITONE_MODE:
+        print(f"1/6 Building Viktor Tsoi / Molchat Doma baritone vocal (-12 st, -3.2 st formant, {TIME_RATIO:.4f}x)...")
+        vox_142 = build_baritone_vocal_r3(
+            os.path.join(STEM_DIR, "Vocal.wav"),
+            os.path.join(WORK_DIR, "vocal_142_am_baritone.wav"),
+            TIME_RATIO,
+            formant_shift_st=-3.2,
+        )
+    else:
+        print(f"1/6 Time-stretching official stems (150 -> 142 BPM, ratio={TIME_RATIO:.4f}x, A Minor)...")
+        vox_142 = stretch_stem_r3(
+            os.path.join(STEM_DIR, "Vocal.wav"),
+            os.path.join(WORK_DIR, "vocal_142_am.wav"),
+            TIME_RATIO, PITCH_ST, formant=True,
+        )
     gtr_142 = stretch_stem_r3(
         os.path.join(STEM_DIR, "Guitar.wav"),
         os.path.join(WORK_DIR, "guitar_142_am.wav"),
@@ -362,18 +399,35 @@ def main():
     lead_bus = norm_rms(lead_wet, -15.6)
 
     # 5. SOVIET CONCRETE-STAIRWELL TAPE-CHORUS VOCALS & OFFICIAL GUITAR WASH
-    print("5/6 Bathing stretched A-Minor vocals in Soviet concrete hall, tape saturation & vintage chorus...")
-    vox_eq = pb.Pedalboard([
-        pb.HighpassFilter(cutoff_frequency_hz=190.0),
-        pb.PeakFilter(cutoff_frequency_hz=2400.0, gain_db=3.6, q=0.95),
-        pb.Chorus(rate_hz=0.75, depth=0.34, mix=0.30),
-        pb.Compressor(threshold_db=-16.0, ratio=3.8, attack_ms=5.0, release_ms=80.0),
-        pb.Gain(gain_db=4.8),
-        pb.Distortion(drive_db=4.2),
-        pb.LowpassFilter(cutoff_frequency_hz=8200.0),
-    ])(vox_142.T, SR).T.astype(np.float32)
-    vox_del = ping_pong_tempo_delay(vox_eq, SR, delay_sec=EIGHTH * 1.5, feedback=0.38, wet=0.20, lp_hz=4800.0)
-    vox_bus = process_hall_fx_vst3(vox_del, SR, wet_pct=32.0)
+    if BARITONE_MODE:
+        print("5/6 Bathing baritone Viktor Tsoi / Molchat Doma vocals in concrete hall, tape drive & chorus...")
+        vox_eq = pb.Pedalboard([
+            pb.HighpassFilter(cutoff_frequency_hz=95.0),
+            pb.PeakFilter(cutoff_frequency_hz=185.0, gain_db=2.2, q=0.9),
+            pb.PeakFilter(cutoff_frequency_hz=420.0, gain_db=-2.2, q=1.1),
+            pb.PeakFilter(cutoff_frequency_hz=2300.0, gain_db=4.4, q=0.95),
+            pb.HighShelfFilter(cutoff_frequency_hz=5200.0, gain_db=1.8),
+            pb.Chorus(rate_hz=0.70, depth=0.30, mix=0.28),
+            pb.Compressor(threshold_db=-16.0, ratio=4.2, attack_ms=5.0, release_ms=75.0),
+            pb.Gain(gain_db=5.4),
+            pb.Distortion(drive_db=4.8),
+            pb.LowpassFilter(cutoff_frequency_hz=7600.0),
+        ])(vox_142.T, SR).T.astype(np.float32)
+        vox_del = ping_pong_tempo_delay(vox_eq, SR, delay_sec=EIGHTH * 1.5, feedback=0.40, wet=0.20, lp_hz=4200.0)
+        vox_bus = process_hall_fx_vst3(vox_del, SR, wet_pct=34.0)
+    else:
+        print("5/6 Bathing stretched A-Minor vocals in Soviet concrete hall, tape saturation & vintage chorus...")
+        vox_eq = pb.Pedalboard([
+            pb.HighpassFilter(cutoff_frequency_hz=190.0),
+            pb.PeakFilter(cutoff_frequency_hz=2400.0, gain_db=3.6, q=0.95),
+            pb.Chorus(rate_hz=0.75, depth=0.34, mix=0.30),
+            pb.Compressor(threshold_db=-16.0, ratio=3.8, attack_ms=5.0, release_ms=80.0),
+            pb.Gain(gain_db=4.8),
+            pb.Distortion(drive_db=4.2),
+            pb.LowpassFilter(cutoff_frequency_hz=8200.0),
+        ])(vox_142.T, SR).T.astype(np.float32)
+        vox_del = ping_pong_tempo_delay(vox_eq, SR, delay_sec=EIGHTH * 1.5, feedback=0.38, wet=0.20, lp_hz=4800.0)
+        vox_bus = process_hall_fx_vst3(vox_del, SR, wet_pct=32.0)
 
     # Wash official stretched guitar stem in dark CE-2 chorus & tuck behind picked post-punk guitar
     ogtr_fx = pb.Pedalboard([
@@ -387,23 +441,24 @@ def main():
     venv = np.sqrt(uniform_filter1d(vox_142.mean(axis=1) ** 2, size=int(0.16 * SR)) + 1e-12)
     v_thr = np.percentile(venv[venv > 1e-3], 80) if np.any(venv > 1e-3) else 1.0
     venv = np.clip(venv / (v_thr + 1e-6), 0.0, 1.0)
-    vd = (1.0 - 0.44 * venv)[:, np.newaxis].astype(np.float32)
+    vd = (1.0 - (0.48 if BARITONE_MODE else 0.44) * venv)[:, np.newaxis].astype(np.float32)
+    vd_bass = (1.0 - (0.24 if BARITONE_MODE else 0.0) * venv)[:, np.newaxis].astype(np.float32)
     vd_lead = (1.0 - 0.70 * venv)[:, np.newaxis].astype(np.float32)
 
     tape_hiss = make_svema_tape_hiss(TOTAL_LEN)
     inst_mix = (
         drums_bus * 0.96
-        + bass_bus * 1.00
-        + pgtr_bus * 1.02 * vd
+        + bass_bus * 0.98 * vd_bass
+        + pgtr_bus * 1.00 * vd
         + ogtr_bus * 0.62 * vd
-        + pad_bus * 0.86 * vd
-        + lead_bus * 0.82 * vd_lead
-        + fx_142 * 0.78 * vd
-        + synth_142 * 0.72 * vd
+        + pad_bus * 0.84 * vd
+        + lead_bus * 0.80 * vd_lead
+        + fx_142 * 0.76 * vd
+        + synth_142 * 0.70 * vd
         + tape_hiss
     )
 
-    VOX_GAIN = 2.05
+    VOX_GAIN = 2.25 if BARITONE_MODE else 2.05
     vox_scaled = (vox_bus * VOX_GAIN).astype(np.float32)
     full_mix = inst_mix + vox_scaled
     full_mix = tape_stop(full_mix, SR, t_start=83.0 * BAR, t_dur=2.0 * BAR, curve_exp=2.0, min_speed=0.02)
@@ -429,10 +484,15 @@ def main():
     if cur_pk > peak_cap:
         mastered = (mastered * (peak_cap / cur_pk)).astype(np.float32)
 
+    suffix = "_baritone" if BARITONE_MODE else ""
+    out_main = f"dumbest_girl_alive_soviet_postpunk{suffix}_142bpm.mp3"
+    out_vox = f"dumbest_girl_alive_postpunk{suffix}_vox_only.mp3"
+    out_inst = f"dumbest_girl_alive_postpunk{suffix}_inst_only.mp3"
+
     for arr, fname, br in [
-        (mastered, "dumbest_girl_alive_soviet_postpunk_142bpm.mp3", "320k"),
-        (vox_scaled, "dumbest_girl_alive_postpunk_vox_only.mp3", "192k"),
-        (inst_mix, "dumbest_girl_alive_postpunk_inst_only.mp3", "192k"),
+        (mastered, out_main, "320k"),
+        (vox_scaled, out_vox, "192k"),
+        (inst_mix, out_inst, "192k"),
     ]:
         w = os.path.join(WORK_DIR, fname.replace(".mp3", ".wav"))
         m = os.path.join(OUT_DIR, fname)
@@ -440,7 +500,7 @@ def main():
         subprocess.run(["ffmpeg", "-y", "-i", w, "-b:a", br, m, "-loglevel", "error"], check=True)
 
     print(
-        f"DONE in {time.time() - t0:.1f}s -> dumbest_girl_alive_soviet_postpunk_142bpm.mp3 | "
+        f"DONE in {time.time() - t0:.1f}s -> {out_main} | "
         f"LUFS={rep['after']['lufs']:.2f} | Crest={rep['after']['crest_db']:.2f} dB"
     )
 
