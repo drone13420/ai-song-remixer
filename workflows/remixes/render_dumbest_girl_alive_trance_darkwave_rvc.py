@@ -42,6 +42,8 @@ STEM_DIR = os.environ.get("AI_REMIXER_DGA_STEMS", os.path.join(OUT_DIR, "scratch
 RVC_DIR = os.environ.get("AI_REMIXER_RVC_DIR", os.path.join(OUT_DIR, "scratch", "rvc-test"))
 RVC_MODEL = os.environ.get("AI_REMIXER_RVC_MODEL", "woman_2.onnx")
 RVC_F0_SHIFT = float(os.environ.get("AI_REMIXER_RVC_F0_SHIFT", "0.0"))
+RVC_AUTOTUNE = float(os.environ.get("AI_REMIXER_RVC_AUTOTUNE", "0.0"))
+G_HARM_MINOR_PCS = (7, 9, 10, 0, 2, 3, 6)  # G, A, Bb, C, D, Eb, F#
 WORK_DIR = os.path.join(OUT_DIR, "scratch", "dga_darkwave")
 os.makedirs(WORK_DIR, exist_ok=True)
 
@@ -120,6 +122,8 @@ def convert_long_vocal_rvc_chunked(
     rvc: RvcEngine,
     model_name: str = "woman_2.onnx",
     f0_up_key: float = 0.0,
+    autotune_scale_pcs=None,
+    autotune_strength: float = 0.0,
     max_chunk_sec: float = 9.0,
     silence_thresh: float = 0.006,
     pad_sec: float = 0.15,
@@ -164,7 +168,8 @@ def convert_long_vocal_rvc_chunked(
             cur = max(cur + 1, cut - xfade_n)
         chunks.append((cur, int(e)))
 
-    print(f"   RVC v2 ({model_name}, f0_shift={f0_up_key:+.1f} st): processing {len(chunks)} active vocal chunks...")
+    at_str = f", hard_autotune={autotune_strength:.2f}" if autotune_strength > 0 else ""
+    print(f"   RVC v2 ({model_name}, f0_shift={f0_up_key:+.1f} st{at_str}): processing {len(chunks)} active vocal chunks...")
     out = np.zeros(n, dtype=np.float32)
     weight = np.zeros(n, dtype=np.float32)
 
@@ -177,6 +182,8 @@ def convert_long_vocal_rvc_chunked(
             target_median_f0_hz=None,
             rms_mix_rate=0.45,
             consonant_blend=0.22,
+            autotune_scale_pcs=autotune_scale_pcs,
+            autotune_strength=autotune_strength,
             seed=134 + idx,
         )
         # Smooth Hann edge taper for click-free overlap-add
@@ -248,17 +255,23 @@ def main():
     )
 
     # 2. Phrase-Segmented CPU ONNX RVC v2 Vocal Conversion (locked to G Minor!)
-    rvc_cache = os.path.join(WORK_DIR, f"vocal_134_gm_rvc_{os.path.splitext(RVC_MODEL)[0]}_{RVC_F0_SHIFT:+.1f}st.wav")
+    at_tag = f"_at{int(round(RVC_AUTOTUNE * 100))}" if RVC_AUTOTUNE > 0 else ""
+    rvc_cache = os.path.join(WORK_DIR, f"vocal_134_gm_rvc_{os.path.splitext(RVC_MODEL)[0]}_{RVC_F0_SHIFT:+.1f}st{at_tag}.wav")
     if os.path.exists(rvc_cache):
         print(f"2/7 Loading cached RVC v2 vocal stem ({os.path.basename(rvc_cache)})...")
         vox_rvc, sr_c = sf.read(rvc_cache, dtype="float32")
         assert sr_c == SR
         vox_rvc = fit_len(vox_rvc, TOTAL_LEN)
     else:
-        print(f"2/7 Running CPU ONNX RVC v2 ({RVC_MODEL}) on stretched vocal stem...")
+        print(f"2/7 Running CPU ONNX RVC v2 ({RVC_MODEL}, autotune={RVC_AUTOTUNE:.2f}) on stretched vocal stem...")
         rvc = RvcEngine(rvc_dir=RVC_DIR, sr=SR)
         vox_rvc = convert_long_vocal_rvc_chunked(
-            vox_134, rvc, model_name=RVC_MODEL, f0_up_key=RVC_F0_SHIFT,
+            vox_134,
+            rvc,
+            model_name=RVC_MODEL,
+            f0_up_key=RVC_F0_SHIFT,
+            autotune_scale_pcs=G_HARM_MINOR_PCS if RVC_AUTOTUNE > 0 else None,
+            autotune_strength=RVC_AUTOTUNE,
         )
         sf.write(rvc_cache, np.clip(vox_rvc, -0.99, 0.99), SR, subtype="PCM_16")
 
@@ -474,20 +487,25 @@ def main():
     lm = lo.mean(axis=1)
     full_tight = np.stack([lm, lm], axis=1) + (full_mix - lo)
 
-    # 7. 6-Stage Real Linux VST3 Master (-6.5 LUFS) + DC Block + True-Peak Ceiling (-0.8 dBFS)
+    # 7. 6-Stage Real Linux VST3 Master (-6.5 LUFS) + Ceiling (-0.8 dBFS) + Post-Limiter DC Block
     print("7/7 Running 6-Stage Real Linux VST3 Master (-6.5 LUFS)...")
     mastered, rep = master_track_vst3(np.clip(full_tight, -1.6, 1.6), SR, target_lufs=-6.5, ceiling_db=-0.8)
-    mastered = (mastered - np.mean(mastered, axis=0, keepdims=True)).astype(np.float32)
     mastered = pb.Pedalboard([pb.Limiter(threshold_db=-0.85, release_ms=40.0)])(mastered.T, SR).T.astype(np.float32)
+    mastered = (mastered - np.mean(mastered, axis=0, keepdims=True)).astype(np.float32)
     peak_cap = float(10.0 ** (-0.8 / 20.0))
     cur_pk = float(np.max(np.abs(mastered)))
     if cur_pk > peak_cap:
         mastered = (mastered * (peak_cap / cur_pk)).astype(np.float32)
 
+    suffix = "_autotune" if RVC_AUTOTUNE > 0 else ""
+    out_main = f"dumbest_girl_alive_trance_darkwave_rvc2{suffix}_134bpm.mp3"
+    out_vox = f"dumbest_girl_alive_darkwave_rvc2{suffix}_vox_only.mp3"
+    out_inst = f"dumbest_girl_alive_darkwave_rvc2{suffix}_inst_only.mp3"
+
     for arr, fname, br in [
-        (mastered, "dumbest_girl_alive_trance_darkwave_rvc2_134bpm.mp3", "320k"),
-        (vox_scaled, "dumbest_girl_alive_darkwave_rvc2_vox_only.mp3", "192k"),
-        (inst_mix, "dumbest_girl_alive_darkwave_rvc2_inst_only.mp3", "192k"),
+        (mastered, out_main, "320k"),
+        (vox_scaled, out_vox, "192k"),
+        (inst_mix, out_inst, "192k"),
     ]:
         w = os.path.join(WORK_DIR, fname.replace(".mp3", ".wav"))
         m = os.path.join(OUT_DIR, fname)
@@ -495,7 +513,7 @@ def main():
         subprocess.run(["ffmpeg", "-y", "-i", w, "-b:a", br, m, "-loglevel", "error"], check=True)
 
     print(
-        f"DONE in {time.time() - t0:.1f}s -> dumbest_girl_alive_trance_darkwave_rvc2_134bpm.mp3 | "
+        f"DONE in {time.time() - t0:.1f}s -> {out_main} | "
         f"LUFS={rep['after']['lufs']:.2f} | Crest={rep['after']['crest_db']:.2f} dB"
     )
 

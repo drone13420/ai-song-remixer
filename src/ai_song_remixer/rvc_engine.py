@@ -148,12 +148,18 @@ class RvcEngine:
         target_median_f0_hz: Optional[float] = 210.0,
         rms_mix_rate: float = 0.30,
         consonant_blend: float = 0.18,
+        autotune_scale_pcs: Optional[Tuple[int, ...]] = None,
+        autotune_strength: float = 0.0,
         seed: int = 42,
     ) -> Tuple[np.ndarray, Dict[str, float]]:
         """
         Convert a mono `self.sr` vocal waveform via ContentVec-768 + RMVPE + RVC v2 ONNX.
         If `f0_up_key` is None and `target_median_f0_hz` is set, automatically shifts pitch
         into the target model's natural median register!
+        If `autotune_scale_pcs` (tuple of MIDI pitch classes 0..11, e.g. G harmonic minor
+        `(7, 9, 10, 0, 2, 3, 6)`) and `autotune_strength > 0` are provided, hard-quantizes
+        the RMVPE F0 contour into razor-flat, zero-vibrato Auto-Tune steps prior to
+        NSF-HiFiGAN synthesis.
         """
         t0 = time.time()
         if mono_in.ndim == 2:
@@ -197,6 +203,26 @@ class RvcEngine:
                 f0_up_key = 0.0
 
         f0_shifted = f0 * (2.0 ** (f0_up_key / 12.0))
+
+        # Optional native RMVPE-stage Hard Auto-Tune (0 ms robotic staircase pitch snap!)
+        if autotune_scale_pcs is not None and autotune_strength > 0.0:
+            strength = float(np.clip(autotune_strength, 0.0, 1.0))
+            allowed = np.array(
+                [12 * octv + pc for octv in range(1, 9) for pc in autotune_scale_pcs],
+                dtype=np.float32,
+            )
+            vmask = f0_shifted > 45.0
+            if np.any(vmask):
+                midi = 69.0 + 12.0 * np.log2(f0_shifted[vmask] / 440.0)
+                idx_near = np.argmin(np.abs(midi[:, None] - allowed[None, :]), axis=1)
+                snapped_midi = allowed[idx_near]
+                # 5-frame (50 ms) median staircase locks out vibrato & micro-slides into robotic steps
+                if len(snapped_midi) >= 5:
+                    snapped_midi = medfilt(snapped_midi, kernel_size=5).astype(np.float32)
+                blended_midi = (1.0 - strength) * midi + strength * snapped_midi
+                f0_shifted = f0_shifted.copy()
+                f0_shifted[vmask] = (440.0 * (2.0 ** ((blended_midi - 69.0) / 12.0))).astype(np.float32)
+
         pitch = _f0_to_coarse(f0_shifted)[None, :]
         pitchf = f0_shifted.astype(np.float32)[None, :]
 
