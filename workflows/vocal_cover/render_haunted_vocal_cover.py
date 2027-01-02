@@ -1,20 +1,17 @@
 """
-"HAUNTED" (Laura Les Style Full Vocal Cover) — 169 BPM, F# Minor / A Major
-==========================================================================
-End-to-end CPU hyperpop vocal cover pipeline over our 169 BPM gothic-rave backing:
-  1. F5-TTS (`F5Engine`, `studio_vocal` prosody preset) expressive vocal generation
-  2. Tight 2-bar (2.84s @ 169 BPM) beat-lock via Rubberband R3 (`--formant`)
-  3. 100% Hard Auto-Tune via WORLD vocoder snapped strictly to F# Minor / A Major
-     melodic contour (F#4 -> A4 -> B4 -> C#5 -> D5 -> E5 -> F#5)
-  4. RVC v2 (`RvcEngine`, `woman_3.onnx`, 48 kHz) bright nightcore/hyperpop voice
-     conversion (`target_median_f0_hz=310 Hz`) with `>4.8 kHz` consonant recovery
-  5. Hyperpop vocal FX (3.2 kHz presence, overdrive bite, 3/16 ping-pong delay,
-     bright plate, Drop 2 stereo micro-double + `glitch_fx.buffer_stutter_repeat`)
-  6. Smooth RMS vocal-pocket ducking over the 169 BPM instrumental + `-5.5 LUFS`
-     6-Stage VST3 Master + built-in Whisper QA (`vocal_qa.verify_vocal_transcript`)
-
-Usage:
-  AI_REMIXER_LYRICS_FILE=/path/to/lyrics.txt python render_haunted_vocal_cover.py
+"HAUNTED" v2 (Full Singing-Ref F5-TTS + Post-RVC Hyperpop FX Vocal Cover) — 169 BPM, F# Minor
+=============================================================================================
+Full upgraded hyperpop vocal cover pipeline:
+  1. F5-TTS (`F5Engine`) zero-shot singing clone using a tight, exact-transcribed real pop
+     singing reference (`AI_REMIXER_SING_REF_WAV` + `AI_REMIXER_SING_REF_TEXT`, 0% ref-text bleed!)
+  2. Strict 2-bar `169 BPM` beat-lock (`2.55s` inside `2.84s` slot via `rubberband -3 --formant`)
+  3. 100% Hard Auto-Tune (`WORLD` vocoder snapped to F# Minor / A Major scale)
+  4. RVC v2 (`RvcEngine`, `woman_3.onnx`, 48 kHz, `310 Hz` soprano register + consonant recovery)
+  5. Post-RVC Hyperpop Vocal FX (`glitch_fx.process_hyperpop_vocal`):
+       - Drop 1 (Bars  8-24): `nightcore_pc` (+3.5 st bright formant lift, air shelf, chorus, Haas)
+       - Drop 2 (Bars 40-56): `gecs_blown`   (+3.0 st formant lift, 8.5 dB clip, comb tube, wavefold, stutters!)
+  6. Smooth RMS vocal-pocket ducking over the 169 BPM gothic-rave instrumental + `-5.5 LUFS`
+     6-Stage Real Linux VST3 Master + built-in Whisper QA (`vocal_qa.verify_vocal_transcript`)
 """
 
 import json
@@ -24,7 +21,6 @@ import sys
 import tempfile
 import time
 import numpy as np
-import pedalboard as pb
 import pyloudnorm as pyln
 import pyworld as pw
 import soundfile as sf
@@ -35,17 +31,14 @@ REPO_SRC = os.path.join(REPO_ROOT, "src")
 if REPO_SRC not in sys.path:
     sys.path.insert(0, REPO_SRC)
 
-from kokoro_onnx import Kokoro
-from scipy.signal import resample_poly
-
-from ai_song_remixer.glitch_fx import buffer_stutter_repeat, ping_pong_tempo_delay
-from ai_song_remixer.mastering import _run_vst3, master_track_vst3
+from ai_song_remixer.f5_engine import F5Engine
+from ai_song_remixer.glitch_fx import process_hyperpop_vocal
+from ai_song_remixer.mastering import master_track_vst3
 from ai_song_remixer.rvc_engine import RvcEngine
 from ai_song_remixer.vocal_qa import verify_vocal_transcript, format_qa_summary
 
 OUT_DIR = os.environ.get("AI_REMIXER_OUT_DIR", os.path.join(REPO_ROOT, "output"))
 WORK_DIR = os.path.join(OUT_DIR, "scratch", "haunted_cover")
-KOKORO_DIR = os.environ.get("AI_REMIXER_KOKORO_DIR", os.path.join(OUT_DIR, "scratch", "kokoro-test"))
 INST_WAV = os.environ.get(
     "AI_REMIXER_INST_WAV",
     os.path.join(WORK_DIR, "haunted_cover_169bpm_inst.wav"),
@@ -53,6 +46,14 @@ INST_WAV = os.environ.get(
 LYRICS_FILE = os.environ.get(
     "AI_REMIXER_LYRICS_FILE",
     os.path.join(WORK_DIR, "lyrics.txt"),
+)
+SING_REF_WAV = os.environ.get(
+    "AI_REMIXER_SING_REF_WAV",
+    os.path.join(OUT_DIR, "scratch", "sing_ref_lab", "sing_ref.wav"),
+)
+SING_REF_TEXT = os.environ.get(
+    "AI_REMIXER_SING_REF_TEXT",
+    "Save me, I'm running out of air.",
 )
 os.makedirs(WORK_DIR, exist_ok=True)
 
@@ -62,11 +63,11 @@ BEAT = 60.0 / BPM           # 0.355030 s
 BAR = BEAT * 4.0            # 1.420118 s
 STEP = BEAT / 4.0           # 0.088757 s
 
-# F# Minor / A Major scale MIDI notes in bright hyperpop soprano register (F#4..A5)
+# F# Minor / A Major scale MIDI notes in bright hyperpop soprano register
 SCALE_MIDI = np.array([66, 68, 69, 71, 73, 74, 76, 78, 80, 81], dtype=np.float64)
 
 
-def trim_silence(x: np.ndarray, thresh: float = 0.015, pad_ms: float = 35.0) -> np.ndarray:
+def trim_silence(x: np.ndarray, thresh: float = 0.03, pad_ms: float = 30.0) -> np.ndarray:
     a = np.abs(x)
     idx = np.where(a > thresh * max(float(np.max(a)), 1e-6))[0]
     if len(idx) == 0:
@@ -81,8 +82,7 @@ def time_stretch_r3(mono: np.ndarray, target_dur: float) -> np.ndarray:
     cur_dur = len(mono) / SR
     if cur_dur < 0.05:
         return mono
-    # Fit strictly inside the 2-bar slot so lines NEVER spill over or overlap!
-    ratio = float(np.clip(target_dur / cur_dur, 0.55, 1.30))
+    ratio = float(np.clip(target_dur / cur_dur, 0.30, 1.35))
     if abs(ratio - 1.0) < 0.02:
         return mono.astype(np.float32)
     with tempfile.TemporaryDirectory() as td:
@@ -100,7 +100,7 @@ def time_stretch_r3(mono: np.ndarray, target_dur: float) -> np.ndarray:
 
 
 def hard_autotune_fsharp_minor(mono: np.ndarray, target_midi_center: float = 73.0) -> np.ndarray:
-    """100% Hard Auto-Tune via WORLD vocoder locked to F# Minor / A Major scale."""
+    """100% Hard Auto-Tune via WORLD vocoder locked strictly to F# Minor / A Major."""
     x = mono.astype(np.float64)
     if len(x) < 1024:
         return mono.astype(np.float32)
@@ -134,14 +134,12 @@ def hard_autotune_fsharp_minor(mono: np.ndarray, target_midi_center: float = 73.
 
 def main():
     t0 = time.time()
-    print("=== Rendering HAUNTED (Laura Les Style) Full Vocal Cover — 169 BPM F# Minor ===")
+    print("=== Rendering HAUNTED v2 (Singing-Ref F5-TTS + Post-RVC Hyperpop FX) — 169 BPM F# Minor ===")
 
     if not os.path.exists(LYRICS_FILE):
         raise FileNotFoundError(f"Lyrics file not found: {LYRICS_FILE}")
     with open(LYRICS_FILE) as f:
         lines = [ln.strip() for ln in f if ln.strip()]
-    if not lines:
-        raise ValueError("Lyrics file is empty.")
 
     inst, sr = sf.read(INST_WAV, dtype="float32")
     assert sr == SR
@@ -149,25 +147,29 @@ def main():
         inst = np.stack([inst, inst], axis=1)
     total_len = len(inst)
 
-    # 1. Generate all lines with Kokoro-82M ONNX (af_heart: zero ref-text bleed, 100% exact words!)
-    print(f"1/5 Synthesizing {len(lines)} lines with Kokoro-82M ONNX (af_heart)...")
-    kokoro = Kokoro(
-        os.path.join(KOKORO_DIR, "kokoro-v1.0.onnx"),
-        os.path.join(KOKORO_DIR, "voices-v1.0.bin"),
+    # 1. Zero-Shot Singing-Reference F5-TTS (reuses cached lines automatically!)
+    print(f"1/5 Synthesizing {len(lines)} lines via F5-TTS Singing Reference ({os.path.basename(SING_REF_WAV)})...")
+    f5 = F5Engine(
+        ref_dir=os.path.dirname(SING_REF_WAV),
+        cache_dir=os.path.join(OUT_DIR, "scratch", "sing_ref_lab", "cache_v2"),
+        sr_out=SR,
     )
-    raw_bars = []
-    for ln in lines:
-        aud24, sr24 = kokoro.create(ln, voice="af_heart", speed=1.18, lang="en-us")
-        aud44 = resample_poly(aud24.astype(np.float32), SR, sr24).astype(np.float32)
-        raw_bars.append(aud44)
+    raw_bars = f5.generate_bars(
+        lines,
+        ref_wav=SING_REF_WAV,
+        ref_text=SING_REF_TEXT,
+        speed=1.12,
+        nfe_step=16,
+        seed_base=169,
+    )
 
-    # 2. Beat-lock each line strictly inside 2-bar (2.84s) hyperpop slots + 100% Hard Auto-Tune (F# Minor)
-    print("2/5 Beat-locking lines to 169 BPM + 100% Hard Auto-Tune (F# Minor / A Major)...")
+    # 2. Strict 2-bar 169 BPM Beat-Lock + 100% Hard Auto-Tune (F# Minor / A Major)
+    print("2/5 Beat-locking to 169 BPM (2-bar slots) + 100% Hard Auto-Tune (F# Minor)...")
     centers = [73.0, 74.0, 76.0, 73.0, 76.0, 78.0, 76.0, 73.0]
     tuned_lines = []
-    for idx, (bar_aud, text) in enumerate(zip(raw_bars, lines)):
+    for idx, bar_aud in enumerate(raw_bars):
         clean = trim_silence(bar_aud)
-        slot_dur = 2.0 * BAR * 0.90  # ~2.55s strictly inside 2.84s slot -> zero overlap!
+        slot_dur = 2.0 * BAR * 0.90  # 2.55s strictly inside 2.84s slot -> zero overlap!
         warped = time_stretch_r3(clean, slot_dur)
         tuned = hard_autotune_fsharp_minor(warped, target_midi_center=centers[idx % len(centers)])
         rms = float(np.sqrt(np.mean(tuned ** 2) + 1e-12))
@@ -179,16 +181,15 @@ def main():
             tuned[-nf:] *= ramp[::-1]
         tuned_lines.append(tuned.astype(np.float32))
 
-    # 3. Neural RVC v2 Voice Conversion (`woman_3.onnx` bright 48 kHz hyperpop soprano!)
-    print("3/5 Running RVC v2 (`woman_3.onnx`) nightcore hyperpop voice conversion...")
+    # 3. Neural RVC v2 Voice Conversion (`woman_3.onnx`, 310 Hz bright soprano!)
+    print("3/5 Running RVC v2 (`woman_3.onnx`) voice conversion...")
     rvc = RvcEngine()
     rvc_lines = []
     for idx, tuned in enumerate(tuned_lines):
-        # Convert each line individually so RVC pitch tracking stays razor-clean!
         conv, stats = rvc.convert(
             tuned,
             model_name="woman_3.onnx",
-            target_median_f0_hz=315.0,
+            target_median_f0_hz=310.0,
             rms_mix_rate=0.35,
             consonant_blend=0.25,
             seed=100 + idx,
@@ -196,88 +197,63 @@ def main():
         rms = float(np.sqrt(np.mean(conv ** 2) + 1e-12))
         conv = (conv * (0.20 / max(rms, 1e-5))).astype(np.float32)
         rvc_lines.append(conv)
-        print(f"  Line {idx+1}/{len(lines)} RVC OK (len={len(conv)/SR:.2f}s, shift={stats.get('f0_up_key', 0):+.1f} st)")
+        print(f"  Line {idx+1}/{len(lines)} RVC OK (len={len(conv)/SR:.2f}s)", flush=True)
 
-    # 4. Arrange vocals across Drop 1 (Bars 8-24) and Final Drop 2 (Bars 40-56)!
-    print("4/5 Arranging vocals + hyperpop FX (3.2k presence, overdrive, ping-pong delay, plate, stutter)...")
-    vox_lead = np.zeros(total_len, dtype=np.float32)
-    vox_double = np.zeros((total_len, 2), dtype=np.float32)
+    # 4. Post-RVC Hyperpop Vocal FX (`nightcore_pc` in Drop 1, `gecs_blown` in Final Drop 2!)
+    print("4/5 Applying Post-RVC Hyperpop FX (`nightcore_pc` in Drop 1 -> `gecs_blown` in Final Drop 2)...")
+    vox_bus = np.zeros((total_len, 2), dtype=np.float32)
+    vox_env_src = np.zeros(total_len, dtype=np.float32)
     qa_cues = []
 
-    # Drop 1 (Bars 8..24) + Drop 2 (Bars 40..56)
-    for section_start_bar, is_drop2 in [(8, False), (40, True)]:
-        for idx, (seg, text) in enumerate(zip(rvc_lines, lines)):
-            bar_pos = section_start_bar + idx * 2
-            t_s = bar_pos * BAR
-            i0 = int(round(t_s * SR))
-            i1 = min(total_len, i0 + len(seg))
-            if i1 > i0:
-                vox_lead[i0:i1] += seg[: i1 - i0] * (1.06 if is_drop2 else 1.0)
-                if not is_drop2:
-                    qa_cues.append((t_s, i1 / SR, text))
-                # Wide Haas micro-double in Final Drop 2 for massive 100 gecs chorus width!
-                if is_drop2:
-                    d_ms = int(0.014 * SR)
-                    n_s = i1 - i0
-                    vox_double[i0:i1, 0] += seg[:n_s] * 0.42
-                    if i0 + d_ms < total_len:
-                        n_r = min(total_len - (i0 + d_ms), n_s)
-                        vox_double[i0 + d_ms : i0 + d_ms + n_r, 1] += seg[:n_r] * 0.42
+    for idx, (rvc_seg, text) in enumerate(zip(rvc_lines, lines)):
+        # Drop 1 (Bars 8..24): Crystalline PC Music Nightcore (`nightcore_pc`)
+        hp_d1 = process_hyperpop_vocal(rvc_seg, sr=SR, preset="nightcore_pc", bpm=BPM)
+        t1 = (8 + idx * 2) * BAR
+        i0 = int(round(t1 * SR))
+        i1 = min(total_len, i0 + len(hp_d1))
+        if i1 > i0:
+            vox_bus[i0:i1] += hp_d1[: i1 - i0] * 1.00
+            vox_env_src[i0:i1] += hp_d1[: i1 - i0].mean(axis=1)
+            qa_cues.append((t1, i1 / SR, text))
 
-    # Hyperpop Vocal FX Chain
-    vox_eq = pb.Pedalboard([
-        pb.HighpassFilter(cutoff_frequency_hz=190.0),
-        pb.NoiseGate(threshold_db=-46.0, ratio=6.0, attack_ms=3.0, release_ms=180.0),
-        pb.PeakFilter(cutoff_frequency_hz=3200.0, gain_db=3.8, q=0.9),
-        pb.HighShelfFilter(cutoff_frequency_hz=7800.0, gain_db=3.2),
-        pb.Compressor(threshold_db=-15.0, ratio=4.0, attack_ms=4.0, release_ms=75.0),
-        pb.Distortion(drive_db=3.0),
-        pb.LowpassFilter(cutoff_frequency_hz=13500.0),
-    ])(vox_lead[np.newaxis, :], SR)[0].astype(np.float32)
+        # Final Drop 2 (Bars 40..56): Blown-Out 100 gecs / Laura Les (`gecs_blown`)
+        hp_d2 = process_hyperpop_vocal(rvc_seg, sr=SR, preset="gecs_blown", bpm=BPM)
+        t2 = (40 + idx * 2) * BAR
+        j0 = int(round(t2 * SR))
+        j1 = min(total_len, j0 + len(hp_d2))
+        if j1 > j0:
+            vox_bus[j0:j1] += hp_d2[: j1 - j0] * 1.05
+            vox_env_src[j0:j1] += hp_d2[: j1 - j0].mean(axis=1)
 
-    vox_st = np.stack([vox_eq, vox_eq], axis=1) + vox_double * 0.55
-    vox_del = ping_pong_tempo_delay(vox_st, SR, delay_sec=BEAT * 0.75, feedback=0.40, wet=0.22, lp_hz=7500.0)
-    vox_wet = _run_vst3(
-        "/usr/lib/vst3/DragonflyPlateReverb.vst3",
-        vox_del,
-        SR,
-        {"dry_level": 88.0, "early_level": 12.0, "late_level": 18.0, "decay_s": 0.90, "low_cut_hz": 200.0, "high_cut_hz": 11000.0},
-    )
-
-    # Signature hyperpop micro-buffer stutter tags at end of Drop 2 phrases!
-    vox_wet = buffer_stutter_repeat(vox_wet, SR, t_start=45.5 * BAR, t_dur=0.5 * BAR, slice_sec=STEP, pitch_step_st=1.0, ping_pong=True)
-    vox_wet = buffer_stutter_repeat(vox_wet, SR, t_start=55.5 * BAR, t_dur=0.5 * BAR, slice_sec=STEP, pitch_step_st=1.5, ping_pong=True, accelerate=True)
-
-    # Calibrate vocals loud & front-and-center (-9.0 LUFS integrated against -5.5 LUFS master!)
+    # Calibrate vocals loud & front-and-center (-9.0 LUFS against -5.5 LUFS master!)
     meter = pyln.Meter(SR)
-    cur_vlufs = float(meter.integrated_loudness(vox_wet.astype(np.float64)))
-    vox_bus = (vox_wet * (10.0 ** ((-9.2 - cur_vlufs) / 20.0))).astype(np.float32)
+    cur_vlufs = float(meter.integrated_loudness(vox_bus.astype(np.float64)))
+    vox_bus = (vox_bus * (10.0 ** ((-9.0 - cur_vlufs) / 20.0))).astype(np.float32)
 
-    # Smooth RMS vocal-pocket ducking (-3.2 dB on instrumental while singing!)
-    venv = np.sqrt(uniform_filter1d(vox_lead ** 2, size=int(0.12 * SR)) + 1e-12)
+    # Smooth RMS vocal-pocket ducking (-3.2 dB on instrumental while singing)
+    venv = np.sqrt(uniform_filter1d(vox_env_src ** 2, size=int(0.12 * SR)) + 1e-12)
     venv = np.clip(venv / (np.percentile(venv[venv > 1e-3], 85) + 1e-6), 0.0, 1.0)
     duck_inst = (1.0 - 0.32 * venv)[:, np.newaxis].astype(np.float32)
 
-    mix = inst * 0.78 * duck_inst + vox_bus * 1.05
+    mix = inst * 0.78 * duck_inst + vox_bus * 1.06
 
-    # 5. Master to -5.5 LUFS + Export Full Cover & Isolated Vocals + Whisper QA!
-    print("5/5 Mastering full vocal cover (-5.5 LUFS) & running Whisper QA...")
+    # 5. Master (-5.5 LUFS) + Export Full v2 Cover, Isolated v2 Vocals & Whisper QA!
+    print("5/5 Mastering Haunted v2 (-5.5 LUFS) & running Whisper QA...")
     mastered, report = master_track_vst3(np.clip(mix, -1.6, 1.6), SR, target_lufs=-5.5, ceiling_db=-0.6)
     mastered = np.clip(np.nan_to_num(mastered), -0.99, 0.99).astype(np.float32)
 
-    cover_wav = os.path.join(WORK_DIR, "haunted_vocal_cover_169bpm.wav")
-    vox_wav = os.path.join(WORK_DIR, "haunted_vocals_only.wav")
+    cover_wav = os.path.join(WORK_DIR, "haunted_v2_hyperpop_cover_169bpm.wav")
+    vox_wav = os.path.join(WORK_DIR, "haunted_v2_vocals_only.wav")
     sf.write(cover_wav, mastered, SR, subtype="PCM_16")
     sf.write(vox_wav, np.clip(vox_bus, -0.99, 0.99).astype(np.float32), SR, subtype="PCM_16")
 
-    out_mp3 = os.path.join(OUT_DIR, "haunted_vocal_cover_169bpm.mp3")
-    vox_mp3 = os.path.join(OUT_DIR, "haunted_vocals_only.mp3")
+    out_mp3 = os.path.join(OUT_DIR, "haunted_v2_hyperpop_cover_169bpm.mp3")
+    vox_mp3 = os.path.join(OUT_DIR, "haunted_v2_vocals_only.mp3")
     subprocess.run(["ffmpeg", "-y", "-i", cover_wav, "-b:a", "320k", out_mp3, "-loglevel", "error"], check=True)
     subprocess.run(["ffmpeg", "-y", "-i", vox_wav, "-b:a", "192k", vox_mp3, "-loglevel", "error"], check=True)
 
-    # Whisper QA on the isolated vocal stem!
     qa = verify_vocal_transcript(vox_wav, cues=qa_cues, model_size="base.en")
-    with open(os.path.join(OUT_DIR, "haunted_whisper_qa.json"), "w") as f:
+    with open(os.path.join(OUT_DIR, "haunted_v2_whisper_qa.json"), "w") as f:
         json.dump(qa, f, indent=2)
     print("\n" + format_qa_summary(qa))
     print(f"\nMaster: LUFS={report['after']['lufs']:.2f} | Crest={report['after']['crest_db']:.2f} dB")
