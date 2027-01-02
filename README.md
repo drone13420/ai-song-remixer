@@ -1,5 +1,7 @@
 # ai-song-remixer
 
+> Clankers got my daw, switching to analog audio workstation!
+
 CPU-friendly open-source AI vocal synthesis, RVC voice conversion, headless VST3 synthesizers/FX, TidalCycles/Strudel algorave patterns, and stem-synced remix/original production workflows.
 
 Built for programmatic / agent-driven music production using Python, Spotify `Pedalboard`, real Linux VST3 plugins (**Vital**, **Dragonfly Reverb**, **ZamAudio**), **Csound 6.18**, **FluidSynth**, **TidalCycles / Strudel**, WORLD vocoder, FFmpeg, and ONNX Runtime (no GPU required).
