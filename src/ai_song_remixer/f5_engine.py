@@ -61,7 +61,7 @@ PROSODY_PRESETS: Dict[str, ProsodyPreset] = {
     "studio_vocal": ProsodyPreset(
         name="studio_vocal",
         ref_filename="studio_vocal.wav",
-        ref_text="And I know that better days are coming soon.",
+        ref_text="Though I've long since moved on.",
         default_speed=1.02,
         default_nfe_step=16,
         description="Airy, melodic female studio vocal timbre for hooks and softer phrasing.",
