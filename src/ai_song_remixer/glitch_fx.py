@@ -665,3 +665,110 @@ def wavefold_chaos_shaper(
     out[i0:i1] = (1.0 - wet) * seg + wet * folded
     return out
 
+
+def process_hyperpop_vocal(
+    audio: np.ndarray,
+    sr: int = 44100,
+    preset: str = "gecs_blown",
+    bpm: float = 169.0,
+) -> np.ndarray:
+    """Post-RVC v2 hyperpop vocal transformation (`nightcore_pc`, `gecs_blown`, `glitchcore_shred`)."""
+    import subprocess
+    import tempfile
+    import pedalboard as pb
+    import soundfile as sf
+
+    st = _ensure_stereo(audio)
+    mono = st.mean(axis=1)
+    beat = 60.0 / bpm
+    step = beat / 4.0
+
+    def _pitch_shift(sig: np.ndarray, pitch_st: float, preserve_formant: bool) -> np.ndarray:
+        with tempfile.TemporaryDirectory() as td:
+            inp = f"{td}/in.wav"
+            outp = f"{td}/out.wav"
+            sf.write(inp, sig.astype(np.float32), sr, subtype="PCM_16")
+            cmd = ["rubberband", "-3", "-p", f"{pitch_st:.2f}"]
+            if preserve_formant:
+                cmd.append("--formant")
+            cmd += [inp, outp]
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            y, _ = sf.read(outp, dtype="float32")
+            return y.mean(axis=1) if y.ndim > 1 else y
+
+    def _haas_double(sig: np.ndarray, delay_ms: float = 13.0, width: float = 0.65) -> np.ndarray:
+        d = max(1, int(round(delay_ms * 0.001 * sr)))
+        L = sig.copy()
+        R = np.zeros_like(sig)
+        if d < len(sig):
+            R[d:] = sig[:-d]
+        return np.stack([L + width * R * 0.25, R * width + L * (1.0 - width * 0.45)], axis=1).astype(np.float32)
+
+    if preset == "nightcore_pc":
+        # A. G. Cook / Hannah Diamond / PC Music crystalline plastic sheen:
+        # +3.5 st WITHOUT --formant -> authentic bright nightcore formant lift!
+        pitched = _pitch_shift(mono, pitch_st=3.5, preserve_formant=False)
+        fx = pb.Pedalboard([
+            pb.HighpassFilter(cutoff_frequency_hz=210.0),
+            pb.PeakFilter(cutoff_frequency_hz=3600.0, gain_db=4.5, q=0.9),
+            pb.HighShelfFilter(cutoff_frequency_hz=8500.0, gain_db=5.0),
+            pb.Compressor(threshold_db=-22.0, ratio=6.0, attack_ms=2.0, release_ms=55.0),
+            pb.Chorus(rate_hz=2.2, depth=0.35, mix=0.35),
+            pb.Distortion(drive_db=3.0),
+        ])(pitched[np.newaxis, :], sr)[0].astype(np.float32)
+        out = _haas_double(fx, delay_ms=11.0, width=0.72)
+        out = ping_pong_tempo_delay(out, sr, delay_sec=beat * 0.75, feedback=0.38, wet=0.26, lp_hz=9500.0)
+        return np.clip(out, -0.98, 0.98).astype(np.float32)
+
+    if preset == "gecs_blown":
+        # Laura Les / 100 gecs blown-out hyperpop vocal:
+        # +3.0 st bright formant lift + heavy OTT squeeze + overdrive + metallic comb + micro-stutters!
+        pitched = _pitch_shift(mono, pitch_st=3.0, preserve_formant=False)
+        fx = pb.Pedalboard([
+            pb.HighpassFilter(cutoff_frequency_hz=220.0),
+            pb.PeakFilter(cutoff_frequency_hz=2900.0, gain_db=5.5, q=0.85),
+            pb.HighShelfFilter(cutoff_frequency_hz=7200.0, gain_db=4.5),
+            pb.Compressor(threshold_db=-24.0, ratio=8.0, attack_ms=1.5, release_ms=45.0),
+            pb.Distortion(drive_db=8.5),
+            pb.Clipping(threshold_db=-3.5),
+        ])(pitched[np.newaxis, :], sr)[0].astype(np.float32)
+        out = _haas_double(fx, delay_ms=14.0, width=0.82)
+        dur = len(out) / sr
+        # Subtle metallic plastic tube comb + wavefold sizzle on peaks
+        out = comb_flange_buffer(out, sr, 0.0, dur, delay_ms=4.2, lfo_hz=2.8, depth_ms=1.4, feedback=0.42, wet=0.28)
+        out = wavefold_chaos_shaper(out, sr, 0.0, dur, drive=1.45, wet=0.22)
+        out = ping_pong_tempo_delay(out, sr, delay_sec=beat * 0.75, feedback=0.44, wet=0.28, lp_hz=8800.0)
+        # Signature hyperpop micro-buffer stutter right before the end!
+        if dur > 1.2:
+            out = buffer_stutter_repeat(
+                out, sr, t_start=max(0.0, dur - 0.65), t_dur=0.45,
+                slice_sec=step, pitch_step_st=1.0, ping_pong=True, accelerate=True,
+            )
+        return np.clip(out, -0.98, 0.98).astype(np.float32)
+
+    if preset == "glitchcore_shred":
+        # Dariacore / Glitchcore hyper-shred:
+        # +5.0 st chipmunk formant lift + 6-bit downsample + ping-pong + micro-ratchets + spectral tail!
+        pitched = _pitch_shift(mono, pitch_st=5.0, preserve_formant=False)
+        fx = pb.Pedalboard([
+            pb.HighpassFilter(cutoff_frequency_hz=250.0),
+            pb.PeakFilter(cutoff_frequency_hz=3800.0, gain_db=5.0, q=0.9),
+            pb.Compressor(threshold_db=-24.0, ratio=8.0, attack_ms=1.5, release_ms=40.0),
+            pb.Distortion(drive_db=6.5),
+        ])(pitched[np.newaxis, :], sr)[0].astype(np.float32)
+        out = _haas_double(fx, delay_ms=16.0, width=0.88)
+        dur = len(out) / sr
+        out = bitcrush_downsample(out, sr, 0.0, dur, bits=6, hold=6, wet=0.45)
+        out = ping_pong_tempo_delay(out, sr, delay_sec=step * 2.0, feedback=0.48, wet=0.32, lp_hz=9800.0)
+        if dur > 2.0:
+            out = buffer_stutter_repeat(
+                out, sr, t_start=dur * 0.45, t_dur=0.35, slice_sec=step / 2.0, pitch_step_st=1.5, ping_pong=True
+            )
+            out = spectral_fft_freeze_smear(
+                out, sr, t_start=max(0.0, dur - 0.85), t_dur=0.80, n_fft=2048, hop=512, bin_scramble=6, wet=0.65
+            )
+        return np.clip(out, -0.98, 0.98).astype(np.float32)
+
+    raise ValueError(f"Unknown hyperpop vocal preset: {preset}")
+
+
