@@ -861,4 +861,92 @@ def apply_darkwave_vocoder(
     return np.nan_to_num(blended).astype(np.float32)
 
 
+def apply_glados_vocal_fx(
+    audio: np.ndarray,
+    sr: int = 44100,
+    metallic_wet: float = 0.36,
+    ring_wet: float = 0.10,
+    intercom_drive_db: float = 3.5,
+) -> np.ndarray:
+    """
+    Portal / Portal 2 GLaDOS (Aperture Science AI) vocal processor.
+    Designed to run directly after RVC v2 + 100% Hard Auto-Tune (0 ms flat pitch steps):
+      1. Clinical Aperture PA EQ: HPF 260 Hz (strips human chest warmth), nasal/metallic
+         intercom peaks at 1.45 kHz (+3.5 dB) & 3.4 kHz (+4.2 dB), LPF 9.8 kHz.
+      2. Dual ultra-short metallic comb resonators (6.4 ms & 11.3 ms, feedback ~0.42)
+         creating GLaDOS's signature hollow synthetic tube ring (*Still Alive* / *Want You Gone*).
+      3. Subtle synthetic ring-mod shimmer (32 Hz robotic warble + faint 1250 Hz carrier)
+         keeping lyrics 100% intelligible while sounding unmistakably artificial.
+      4. Tight PA speaker compression + light saturation + 26 ms Aperture testing-chamber slap.
+    """
+    import pedalboard as pb
+    from scipy.ndimage import uniform_filter1d
+
+    a = np.nan_to_num(audio.astype(np.float32))
+    mono = a.mean(axis=1) if a.ndim == 2 else a.copy()
+    n = len(mono)
+
+    # 1. Clinical Aperture Science PA speaker EQ & hard robotic compression
+    pre = pb.Pedalboard([
+        pb.HighpassFilter(cutoff_frequency_hz=260.0),
+        pb.PeakFilter(cutoff_frequency_hz=680.0, gain_db=-2.5, q=1.2),
+        pb.PeakFilter(cutoff_frequency_hz=1450.0, gain_db=3.5, q=1.4),
+        pb.PeakFilter(cutoff_frequency_hz=3400.0, gain_db=4.2, q=1.2),
+        pb.Compressor(threshold_db=-22.0, ratio=7.0, attack_ms=1.5, release_ms=42.0),
+        pb.Gain(gain_db=4.0),
+        pb.Distortion(drive_db=intercom_drive_db),
+        pb.LowpassFilter(cutoff_frequency_hz=9800.0),
+    ])(mono[np.newaxis, :], sr)[0].astype(np.float32)
+
+    # 2. Dual ultra-short metallic comb resonators (6.4 ms & 11.3 ms -> hollow Portal AI ring)
+    def _short_comb(sig: np.ndarray, delay_ms: float, fb: float) -> np.ndarray:
+        d = max(16, int(round(delay_ms * 0.001 * sr)))
+        # 4-tap IIR approximation via vectorized delay taps (fast & zero-loop!)
+        out = sig.copy()
+        g = fb
+        for tap in range(1, 7):
+            off = tap * d
+            if off >= len(sig):
+                break
+            out[off:] += g * sig[:-off]
+            g *= fb
+        return out
+
+    comb_l = _short_comb(pre, delay_ms=6.4, fb=0.44)
+    comb_r = _short_comb(pre, delay_ms=11.3, fb=0.40)
+
+    # 3. Subtle robotic ring-mod shimmer (32 Hz cold vibrato-buzz + faint 1250 Hz synthetic edge)
+    t = np.arange(n, dtype=np.float32) / sr
+    mod_32 = np.sin(2.0 * np.pi * 32.0 * t).astype(np.float32)
+    mod_hi = np.sin(2.0 * np.pi * 1250.0 * t).astype(np.float32)
+    ring_sig = pre * (0.75 * mod_32 + 0.25 * mod_hi)
+
+    # 4. Short 26 ms Aperture testing-chamber metallic slapback
+    slap_d = int(0.026 * sr)
+    slap = np.zeros_like(pre)
+    if slap_d < n:
+        slap[slap_d:] = pre[:-slap_d] * 0.22
+
+    # Combine into tight, slightly stereo metallic Aperture AI voice
+    dry_w = 1.0 - metallic_wet
+    L = dry_w * pre + metallic_wet * comb_l + ring_wet * ring_sig + slap
+    R = dry_w * pre + metallic_wet * comb_r + ring_wet * ring_sig + slap * 0.85
+    out = np.stack([L, R], axis=1).astype(np.float32)
+
+    # Gate dead silence cleanly & match active RMS to input
+    env = np.sqrt(uniform_filter1d(mono ** 2, size=int(0.025 * sr)) + 1e-12)
+    gate = np.clip(env / 0.006, 0.0, 1.0)[:, np.newaxis].astype(np.float32)
+    out *= gate
+
+    active = np.abs(mono) > 0.015
+    if np.any(active):
+        in_rms = float(np.sqrt(np.mean(mono[active] ** 2) + 1e-12))
+        out_rms = float(np.sqrt(np.mean(out[active] ** 2) + 1e-12))
+        if out_rms > 1e-7:
+            out *= in_rms / out_rms
+
+    return np.nan_to_num(out).astype(np.float32)
+
+
+
 

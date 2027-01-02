@@ -33,6 +33,7 @@ if REPO_SRC not in sys.path:
 from ai_song_remixer.external_synths import render_fluidsynth_events
 from ai_song_remixer.glitch_fx import (
     apply_darkwave_vocoder,
+    apply_glados_vocal_fx,
     ping_pong_tempo_delay,
     spectral_fft_freeze_smear,
     tape_stop,
@@ -49,6 +50,7 @@ RVC_MODEL = os.environ.get("AI_REMIXER_RVC_MODEL", "woman_2.onnx")
 RVC_F0_SHIFT = float(os.environ.get("AI_REMIXER_RVC_F0_SHIFT", "0.0"))
 RVC_AUTOTUNE = float(os.environ.get("AI_REMIXER_RVC_AUTOTUNE", "0.0"))
 RVC_VOCODER = os.environ.get("AI_REMIXER_RVC_VOCODER", "0").strip().lower() in ("1", "true", "yes")
+RVC_GLADOS = os.environ.get("AI_REMIXER_RVC_GLADOS", "0").strip().lower() in ("1", "true", "yes")
 G_HARM_MINOR_PCS = (7, 9, 10, 0, 2, 3, 6)  # G, A, Bb, C, D, Eb, F#
 WORK_DIR = os.path.join(OUT_DIR, "scratch", "dga_darkwave")
 os.makedirs(WORK_DIR, exist_ok=True)
@@ -447,6 +449,16 @@ def main():
     else:
         vox_stage = vox_rvc_matched
 
+    if RVC_GLADOS:
+        print("   Applying Portal / Portal 2 GLaDOS Aperture Science AI vocal processor...")
+        vox_stage = apply_glados_vocal_fx(
+            vox_stage,
+            sr=SR,
+            metallic_wet=0.38,
+            ring_wet=0.11,
+            intercom_drive_db=3.6,
+        )
+
     vox_eq = pb.Pedalboard([
         pb.HighpassFilter(cutoff_frequency_hz=170.0),
         pb.PeakFilter(cutoff_frequency_hz=2800.0, gain_db=4.5, q=0.9),
@@ -527,6 +539,8 @@ def main():
         suffix += "_autotune"
     if RVC_VOCODER:
         suffix += "_vocoder"
+    if RVC_GLADOS:
+        suffix += "_glados"
     out_main = f"dumbest_girl_alive_trance_darkwave_rvc2{suffix}_134bpm.mp3"
     out_vox = f"dumbest_girl_alive_darkwave_rvc2{suffix}_vox_only.mp3"
     out_inst = f"dumbest_girl_alive_darkwave_rvc2{suffix}_inst_only.mp3"
