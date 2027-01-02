@@ -431,8 +431,8 @@ def main():
     vox_rvc_matched = (vox_rvc * (orig_rms / rvc_rms)).astype(np.float32)
 
     if RVC_VOCODER:
-        print("   Applying 28-band Mr.Kitty darkwave stereo vocoder (carrier = Vital G-Minor supersaw chords)...")
-        # Feed bright, unfiltered pad_raw supersaw chords as carrier for lush darkwave vocoder shimmer!
+        print("   Applying 28-band Mr.Kitty darkwave stereo vocoder (forward lead + wide Vital supersaw choir)...")
+        # Feed bright, unfiltered pad_raw supersaw chords as carrier + keep center lead & sibilance crisp!
         vox_stage = apply_darkwave_vocoder(
             modulator=vox_rvc_matched,
             carrier=pad_raw,
@@ -440,12 +440,19 @@ def main():
             n_bands=28,
             f_min=120.0,
             f_max=9600.0,
-            env_ms=14.0,
-            sibilance_blend=0.28,
-            stereo_spread=0.38,
-            wet=0.78,
-            dry_lead=0.34,
+            env_ms=12.0,
+            sibilance_blend=0.36,
+            stereo_spread=0.32,
+            wet=0.72,
+            dry_lead=0.62,
         )
+        # Re-match active RMS back to vox_rvc_matched so vocoder never loses vocal loudness
+        v_act = np.abs(vox_rvc_matched.mean(axis=1)) > 0.015
+        if np.any(v_act):
+            ref_r = float(np.sqrt(np.mean(vox_rvc_matched[v_act] ** 2) + 1e-12))
+            cur_r = float(np.sqrt(np.mean(vox_stage[v_act] ** 2) + 1e-12))
+            if cur_r > 1e-7:
+                vox_stage = (vox_stage * (ref_r / cur_r)).astype(np.float32)
     else:
         vox_stage = vox_rvc_matched
 
@@ -461,16 +468,18 @@ def main():
 
     vox_eq = pb.Pedalboard([
         pb.HighpassFilter(cutoff_frequency_hz=170.0),
-        pb.PeakFilter(cutoff_frequency_hz=2800.0, gain_db=4.5, q=0.9),
-        pb.HighShelfFilter(cutoff_frequency_hz=7200.0, gain_db=2.5),
-        pb.Chorus(rate_hz=0.85, depth=0.32, mix=0.28),
+        pb.PeakFilter(cutoff_frequency_hz=2800.0, gain_db=4.8 if RVC_VOCODER else 4.5, q=0.9),
+        pb.HighShelfFilter(cutoff_frequency_hz=7200.0, gain_db=2.8 if RVC_VOCODER else 2.5),
+        pb.Chorus(rate_hz=0.85, depth=0.26 if RVC_VOCODER else 0.32, mix=0.22 if RVC_VOCODER else 0.28),
         pb.Compressor(threshold_db=-16.0, ratio=3.5, attack_ms=6.0, release_ms=85.0),
-        pb.Gain(gain_db=4.5),
+        pb.Gain(gain_db=5.0 if RVC_VOCODER else 4.5),
         pb.Distortion(drive_db=2.5),
         pb.LowpassFilter(cutoff_frequency_hz=13500.0),
     ])(vox_stage.T, SR).T.astype(np.float32)
-    vox_del = ping_pong_tempo_delay(vox_eq, SR, delay_sec=BEAT * 0.75, feedback=0.44, wet=0.22, lp_hz=6400.0)
-    vox_rvc_bus = process_hall_fx_vst3(vox_del, SR, wet_pct=28.0)
+    vox_del = ping_pong_tempo_delay(
+        vox_eq, SR, delay_sec=BEAT * 0.75, feedback=0.42, wet=0.18 if RVC_VOCODER else 0.22, lp_hz=6400.0
+    )
+    vox_rvc_bus = process_hall_fx_vst3(vox_del, SR, wet_pct=21.0 if RVC_VOCODER else 28.0)
 
     gtr_fx = pb.Pedalboard([
         pb.HighpassFilter(cutoff_frequency_hz=160.0),
@@ -493,8 +502,9 @@ def main():
     venv = np.sqrt(uniform_filter1d(vox_rvc_matched.mean(axis=1) ** 2, size=int(0.16 * SR)) + 1e-12)
     v_thr = np.percentile(venv[venv > 1e-3], 80) if np.any(venv > 1e-3) else 1.0
     venv = np.clip(venv / (v_thr + 1e-6), 0.0, 1.0)
-    vd = (1.0 - 0.45 * venv)[:, np.newaxis].astype(np.float32)
-    vd_lead = (1.0 - 0.68 * venv)[:, np.newaxis].astype(np.float32)
+    duck_depth = 0.58 if RVC_VOCODER else 0.45
+    vd = (1.0 - duck_depth * venv)[:, np.newaxis].astype(np.float32)
+    vd_lead = (1.0 - (0.76 if RVC_VOCODER else 0.68) * venv)[:, np.newaxis].astype(np.float32)
 
     inst_mix = (
         fx_134 * 1.05 * vd
@@ -502,13 +512,13 @@ def main():
         + gtr_bus * 0.85 * vd
         + drums_bus * 0.96
         + bass_bus * 0.92
-        + pad_bus * pump * vd * 0.92
+        + pad_bus * pump * vd * (0.82 if RVC_VOCODER else 0.92)
         + arp_bus * pump * vd * 0.86
         + lead_bus * pump * vd_lead * 0.80
     )
 
     inst_mix = spectral_fft_freeze_smear(inst_mix, SR, t_start=60.0 * BAR, t_dur=3.0 * BAR, n_fft=2048, hop=512, bin_scramble=0, wet=0.45, seed=134)
-    VOX_GAIN = 2.05
+    VOX_GAIN = 2.65 if RVC_VOCODER else 2.05
     vox_scaled = (vox_rvc_bus * VOX_GAIN).astype(np.float32)
     full_mix = inst_mix + vox_scaled
     full_mix = tape_stop(full_mix, SR, t_start=83.0 * BAR, t_dur=2.0 * BAR, curve_exp=2.0, min_speed=0.02)
