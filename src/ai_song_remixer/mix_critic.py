@@ -109,9 +109,29 @@ def analyze_mix(
     total_db = _band_db(freqs, psd, 20.0, 16000.0)
     bands_rel = {k: round(v - total_db, 2) for k, v in bands_raw.items()}
 
-    # 4. Technical hygiene: max sample jump (click check) & abrupt end-of-file cut check
+    # 4. Technical hygiene: max sample jump (click check), intro dead air, & abrupt end-of-file cut check
     max_step = float(np.max(np.abs(np.diff(mix, axis=0))))
     tail_rms_db = float(20.0 * np.log10(np.sqrt(np.mean(mix[-int(0.05 * sr) :] ** 2) + 1e-12)))
+
+    # 100 ms frame RMS across track to detect leading silence / dead-air gaps (< -45 dBFS)
+    hop = int(0.10 * sr)
+    n_frames = max(1, len(mono) // hop)
+    frame_rms = np.sqrt(np.mean(mono[: n_frames * hop].reshape(n_frames, hop) ** 2, axis=1) + 1e-12)
+    frame_db = 20.0 * np.log10(frame_rms)
+    silent = frame_db < -45.0
+    intro_frames = min(n_frames, 150)  # first 15.0 s
+    intro_dead_air_s = round(float(np.sum(silent[:intro_frames])) * 0.10, 2)
+    # Longest contiguous silent run anywhere before final 2 s
+    body_silent = silent[: max(1, n_frames - 20)]
+    max_run = cur_run = 0
+    for is_s in body_silent:
+        if is_s:
+            cur_run += 1
+            if cur_run > max_run:
+                max_run = cur_run
+        else:
+            cur_run = 0
+    max_silence_gap_s = round(max_run * 0.10, 2)
 
     # 5. Chroma / pitch distribution (top 5 notes)
     chroma = _chroma_profile(mono, sr)
@@ -140,6 +160,8 @@ def analyze_mix(
         "spectral_rel_db": bands_rel,
         "hygiene": {
             "max_sample_jump": round(max_step, 4),
+            "intro_dead_air_s": intro_dead_air_s,
+            "max_silence_gap_s": max_silence_gap_s,
             "last_50ms_rms_db": round(tail_rms_db, 2),
         },
         "top_pitch_classes": top_notes,
@@ -194,6 +216,10 @@ def analyze_mix(
         flags.append(f"LOW_MID_MUD: mud_180_500={bands_rel['mud_180_500']} dB rel")
     if tail_rms_db > -30.0:
         flags.append(f"ABRUPT_ENDING: last 50ms RMS={tail_rms_db:.1f} dBFS")
+    if intro_dead_air_s > 1.5:
+        flags.append(f"DEAD_AIR_INTRO: {intro_dead_air_s:.2f}s < -45 dBFS in first 15s")
+    if max_silence_gap_s > 2.5:
+        flags.append(f"INTERNAL_SILENCE_GAP: longest silent run={max_silence_gap_s:.2f}s")
     if "vocal_audit" in report and "vox_to_inst_active_db" in report["vocal_audit"]:
         v2i = report["vocal_audit"]["vox_to_inst_active_db"]
         if v2i < -6.0:

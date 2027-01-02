@@ -213,7 +213,11 @@ def synth_darkwave_snare(dur: float = 0.22) -> np.ndarray:
     noise = rng.standard_normal(n).astype(np.float32)
     bp = butter(2, [1100.0, 7800.0], btype="bandpass", fs=SR, output="sos")
     snap = sosfilt(bp, noise).astype(np.float32) * np.exp(-t / 0.068)
-    return np.tanh((0.60 * tone + 1.00 * snap) * 2.0).astype(np.float32)
+    snare = np.tanh((0.60 * tone + 1.00 * snap) * 2.0).astype(np.float32)
+    # 1.5 ms micro-attack ramp eliminates single-sample onset clicks
+    atk = max(4, int(0.0015 * SR))
+    snare[:atk] *= np.linspace(0.0, 1.0, atk, dtype=np.float32)
+    return snare
 
 
 def main():
@@ -269,11 +273,17 @@ def main():
 
     for bar in range(N_BARS):
         bt = bar * BAR
-        if bar < 10 or (60 <= bar < 66) or bar >= 83:
+        if bar < 6 or (60 <= bar < 66) or bar >= 83:
+            continue
+        if bar < 10:
+            # Soft heartbeat kick pulse entering at Bar 6
+            for b in range(4):
+                add_stereo(drums_dry, kick_h, bt + b * BEAT, gain=0.45 + 0.06 * (bar - 6))
+                kick_hits.append(bt + b * BEAT)
             continue
         if bar < 14:
             for b in range(4):
-                add_stereo(drums_dry, kick_h, bt + b * BEAT, gain=0.72)
+                add_stereo(drums_dry, kick_h, bt + b * BEAT, gain=0.76)
                 kick_hits.append(bt + b * BEAT)
             continue
         if 66 <= bar < 68:
@@ -310,9 +320,15 @@ def main():
     bass_events = []
     for bar in range(N_BARS):
         bt = bar * BAR
-        if bar < 10 or (60 <= bar < 66) or bar >= 83:
+        if bar < 4 or (60 <= bar < 66) or bar >= 83:
             continue
         rm = roots[bar % 4]
+        if bar < 10:
+            # Darkwave 8th-note intro sub-pulse building into Bar 10
+            for e in range(8):
+                vel = 68 + 4 * (bar - 4)
+                bass_events.append((0, 38, bt + e * EIGHTH, EIGHTH * 0.85, rm + 12, vel))
+            continue
         for s in range(16):
             if s % 4 == 0:
                 continue
@@ -357,13 +373,17 @@ def main():
         if bar >= 83:
             continue
         ch = chords[bar % 4]
-        if bar >= 6:
-            for nm in ch:
-                pad_notes.append((bt, BAR * 0.96, nm + 12, 86 if (bar >= 14) else 72))
-        if (10 <= bar < 82) and not (66 <= bar < 68):
+        # Start lush dark-trance supersaw pad immediately at Bar 0 (zero dead-air intro!)
+        pad_vel = 66 if bar < 6 else (76 if bar < 14 else 88)
+        for nm in ch:
+            pad_notes.append((bt, BAR * 0.96, nm + 12, pad_vel))
+        # Bring in hypnotic 16th trance arp at Bar 2 for immediate forward motion
+        if (2 <= bar < 82) and not (66 <= bar < 68):
             arp = trance_arp[bar % 4]
+            arp_vel_hi = 72 if bar < 10 else 88
+            arp_vel_lo = 60 if bar < 10 else 74
             for s in range(16):
-                arp_notes.append((bt + s * STEP, STEP * 0.78, arp[s % 8], 88 if (s % 4 == 0) else 74))
+                arp_notes.append((bt + s * STEP, STEP * 0.78, arp[s % 8], arp_vel_hi if (s % 4 == 0) else arp_vel_lo))
         if (14 <= bar < 28) or (44 <= bar < 60) or (68 <= bar < 82):
             for st, nm, d_st in lead_4bar[bar % 4]:
                 lead_notes.append((bt + st * STEP, d_st * STEP * 0.90, nm, 88))
@@ -385,22 +405,22 @@ def main():
 
     # 6. Ghostly Darkwave RVC v2 Vocal & Gothic Chorus Guitar Chain
     print("6/7 Processing RVC v2 vocals & guitar through darkwave chorus, dotted-8th delay & gothic hall...")
-    # Match RVC vocal active RMS to stretched original vocal before FX
     orig_rms = float(np.sqrt(np.mean(vox_134 ** 2) + 1e-12))
     rvc_rms = float(np.sqrt(np.mean(vox_rvc ** 2) + 1e-12))
     vox_rvc_matched = (vox_rvc * (orig_rms / rvc_rms)).astype(np.float32)
 
     vox_eq = pb.Pedalboard([
         pb.HighpassFilter(cutoff_frequency_hz=170.0),
-        pb.PeakFilter(cutoff_frequency_hz=2800.0, gain_db=3.2, q=0.9),
-        pb.HighShelfFilter(cutoff_frequency_hz=7200.0, gain_db=2.0),
-        pb.Chorus(rate_hz=0.85, depth=0.36, mix=0.34),
+        pb.PeakFilter(cutoff_frequency_hz=2800.0, gain_db=4.5, q=0.9),
+        pb.HighShelfFilter(cutoff_frequency_hz=7200.0, gain_db=2.5),
+        pb.Chorus(rate_hz=0.85, depth=0.32, mix=0.28),
         pb.Compressor(threshold_db=-16.0, ratio=3.5, attack_ms=6.0, release_ms=85.0),
-        pb.Distortion(drive_db=2.8),
-        pb.LowpassFilter(cutoff_frequency_hz=9200.0),
+        pb.Gain(gain_db=4.5),
+        pb.Distortion(drive_db=2.5),
+        pb.LowpassFilter(cutoff_frequency_hz=13500.0),
     ])(vox_rvc_matched.T, SR).T.astype(np.float32)
-    vox_del = ping_pong_tempo_delay(vox_eq, SR, delay_sec=BEAT * 0.75, feedback=0.48, wet=0.32, lp_hz=6000.0)
-    vox_rvc_bus = process_hall_fx_vst3(vox_del, SR, wet_pct=44.0)
+    vox_del = ping_pong_tempo_delay(vox_eq, SR, delay_sec=BEAT * 0.75, feedback=0.44, wet=0.22, lp_hz=6400.0)
+    vox_rvc_bus = process_hall_fx_vst3(vox_del, SR, wet_pct=28.0)
 
     gtr_fx = pb.Pedalboard([
         pb.HighpassFilter(cutoff_frequency_hz=160.0),
@@ -409,7 +429,7 @@ def main():
     ])(gtr_134.T, SR).T.astype(np.float32)
     gtr_bus = process_hall_fx_vst3(gtr_fx, SR, wet_pct=36.0)
 
-    # Trance 78% Kick Sidechain + Smooth Vocal-Pocket Ducking
+    # Trance 78% Kick Sidechain + Deep Vocal-Pocket Ducking
     sc = np.ones(TOTAL_LEN, dtype=np.float32)
     dn = int(0.13 * SR)
     curve = 1.0 - np.exp(-np.linspace(0.0, 4.8, dn, dtype=np.float32))
@@ -423,35 +443,51 @@ def main():
     venv = np.sqrt(uniform_filter1d(vox_rvc_matched.mean(axis=1) ** 2, size=int(0.16 * SR)) + 1e-12)
     v_thr = np.percentile(venv[venv > 1e-3], 80) if np.any(venv > 1e-3) else 1.0
     venv = np.clip(venv / (v_thr + 1e-6), 0.0, 1.0)
-    vd = (1.0 - 0.28 * venv)[:, np.newaxis].astype(np.float32)
+    vd = (1.0 - 0.45 * venv)[:, np.newaxis].astype(np.float32)
+    vd_lead = (1.0 - 0.68 * venv)[:, np.newaxis].astype(np.float32)
 
     inst_mix = (
-        fx_134 * 1.15
-        + synth_134 * 1.10
-        + gtr_bus * 0.90 * vd
-        + drums_bus * 1.02
-        + bass_bus * 0.96
-        + pad_bus * pump * vd * 0.98
-        + arp_bus * pump * vd * 0.92
-        + lead_bus * pump * vd * 0.85
+        fx_134 * 1.05 * vd
+        + synth_134 * 1.00 * vd
+        + gtr_bus * 0.85 * vd
+        + drums_bus * 0.96
+        + bass_bus * 0.92
+        + pad_bus * pump * vd * 0.92
+        + arp_bus * pump * vd * 0.86
+        + lead_bus * pump * vd_lead * 0.80
     )
 
     inst_mix = spectral_fft_freeze_smear(inst_mix, SR, t_start=60.0 * BAR, t_dur=3.0 * BAR, n_fft=2048, hop=512, bin_scramble=0, wet=0.45, seed=134)
-    full_mix = inst_mix + vox_rvc_bus * 1.28
+    VOX_GAIN = 2.05
+    vox_scaled = (vox_rvc_bus * VOX_GAIN).astype(np.float32)
+    full_mix = inst_mix + vox_scaled
     full_mix = tape_stop(full_mix, SR, t_start=83.0 * BAR, t_dur=2.0 * BAR, curve_exp=2.0, min_speed=0.02)
 
+    # Smooth 0.75 s raised-cosine outro fade so tail ends cleanly (< -45 dBFS)
+    fade_n = int(0.75 * SR)
+    fade_curve = (0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_n, dtype=np.float32))))[:, np.newaxis]
+    full_mix[-fade_n:] *= fade_curve
+
+    # Pure mono below 150 Hz before mastering
     lp150 = butter(3, 150.0, btype="low", fs=SR, output="sos")
     lo = sosfiltfilt(lp150, full_mix, axis=0).astype(np.float32)
     lm = lo.mean(axis=1)
     full_tight = np.stack([lm, lm], axis=1) + (full_mix - lo)
 
-    # 7. 6-Stage Real Linux VST3 Master (-6.5 LUFS)
+    # 7. 6-Stage Real Linux VST3 Master (-6.5 LUFS) + DC Block + True-Peak Ceiling (-0.8 dBFS)
     print("7/7 Running 6-Stage Real Linux VST3 Master (-6.5 LUFS)...")
     mastered, rep = master_track_vst3(np.clip(full_tight, -1.6, 1.6), SR, target_lufs=-6.5, ceiling_db=-0.8)
+    mastered = (mastered - np.mean(mastered, axis=0, keepdims=True)).astype(np.float32)
+    mastered = pb.Pedalboard([pb.Limiter(threshold_db=-0.85, release_ms=40.0)])(mastered.T, SR).T.astype(np.float32)
+    peak_cap = float(10.0 ** (-0.8 / 20.0))
+    cur_pk = float(np.max(np.abs(mastered)))
+    if cur_pk > peak_cap:
+        mastered = (mastered * (peak_cap / cur_pk)).astype(np.float32)
 
     for arr, fname, br in [
         (mastered, "dumbest_girl_alive_trance_darkwave_rvc2_134bpm.mp3", "320k"),
-        (vox_rvc_bus, "dumbest_girl_alive_darkwave_rvc2_vox_only.mp3", "192k"),
+        (vox_scaled, "dumbest_girl_alive_darkwave_rvc2_vox_only.mp3", "192k"),
+        (inst_mix, "dumbest_girl_alive_darkwave_rvc2_inst_only.mp3", "192k"),
     ]:
         w = os.path.join(WORK_DIR, fname.replace(".mp3", ".wav"))
         m = os.path.join(OUT_DIR, fname)
